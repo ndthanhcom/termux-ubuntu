@@ -1,0 +1,186 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# Verification & Automated Test Suite for mbf-plugin-termux-ubuntu
+# Runs syntax check, mbf doctor, optional ShellCheck, and unit tests
+# (every test_* function runs in both Standard and Strict mbf::strict modes).
+# ==============================================================================
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+PLUGIN_FILE="${REPO_ROOT}/plugins/termux_ubuntu.sh"
+MBF_HOME="${MBF_HOME:-${HOME}/.mbf}"
+export MBF_HOME
+export MBF_PLUGIN_PATH="${REPO_ROOT}/plugins"
+
+# 1. Static checks before running unit tests
+bash -n "$PLUGIN_FILE" || exit 1
+bash "${MBF_HOME}/bin/mbf" doctor "$PLUGIN_FILE" || exit 1
+if command -v shellcheck >/dev/null 2>&1; then
+    shellcheck -S warning -x -e SC1091 "$PLUGIN_FILE" || exit 1
+fi
+
+# shellcheck disable=SC1091
+source "${MBF_HOME}/test/test_helper.sh"
+# shellcheck disable=SC1091
+source "${MBF_HOME}/framework.sh"
+mbf::use log exec system config termux_ubuntu
+
+function setup() {
+    mbf::exec::tmpdir TEST_WORK
+    export MBF_TERMUX_UBUNTU_PREFIX="${TEST_WORK}/usr"
+    export MBF_DRYRUN=0
+    export MBF_YES=0
+    mkdir -p "${TEST_WORK}/usr/bin"
+}
+
+function test_validation_and_preflight() {
+    export MBF_ENV_TYPE_OVERRIDE="linux"
+    local rc=0
+    mbf::termux_ubuntu::preflight >/dev/null 2>&1 || rc=$?
+    assert_eq "1" "$rc" "Non-Termux should fail without dry-run"
+
+    MBF_DRYRUN=1
+    rc=0; mbf::termux_ubuntu::preflight >/dev/null 2>&1 || rc=$?
+    assert_eq "0" "$rc" "Non-Termux should pass in dry-run"
+
+    MBF_TERMUX_UBUNTU_DE="invalid"
+    rc=0; mbf::termux_ubuntu::preflight >/dev/null 2>&1 || rc=$?
+    assert_eq "1" "$rc" "Invalid DE should fail"
+    MBF_TERMUX_UBUNTU_DE="openbox"
+
+    MBF_TERMUX_UBUNTU_USER="Bad User!"
+    rc=0; mbf::termux_ubuntu::preflight >/dev/null 2>&1 || rc=$?
+    assert_eq "1" "$rc" "Invalid username should fail"
+}
+
+function test_dryrun_install_no_mutations_and_manual_steps() {
+    export MBF_ENV_TYPE_OVERRIDE="linux"
+    export MBF_DRYRUN=1
+    mock_cmd "pkg" 0
+    mock_cmd "proot-distro" 0
+
+    local out
+    out="$(mbf::termux_ubuntu::install 2>&1)"
+    assert_contains "$out" "[DRYRUN]"
+    assert_contains "$out" "de=openbox"
+    assert_contains "$out" "lxterminal"
+    assert_contains "$out" "firefox [low-process]"
+    assert_contains "$out" "bind_storage=0"
+    assert_contains "$out" "Google Play Store (CH Play)"
+    assert_contains "$out" "Optional — only if you see [signal 9] crashes"
+    assert_not_called_with "pkg"
+    assert_not_called_with "proot-distro"
+    assert_eq "no" "$([ -f "${TEST_WORK}/usr/bin/start-ubuntu" ] && echo yes || echo no)"
+    assert_eq "no" "$([ -f "${TEST_WORK}/usr/bin/stop-ubuntu" ] && echo yes || echo no)"
+}
+
+function test_hardened_audio_launchers_and_ubuntu_provisioning() {
+    export MBF_ENV_TYPE_OVERRIDE="termux"
+    mock_cmd "pkg" 0
+    mock_cmd "proot-distro" 0
+
+    mbf::termux_ubuntu::install_deps >/dev/null 2>&1
+    assert_called_with "pkg" "install -y x11-repo"
+    assert_called_with "pkg" "termux-x11-nightly"
+    assert_called_with "pkg" "virglrenderer-android"
+
+    # Hardened PulseAudio: UNIX socket (no TCP 127.0.0.1:4713)
+    mbf::termux_ubuntu::setup_audio >/dev/null 2>&1
+    local pa="${TEST_WORK}/usr/etc/pulse/default.pa.d/termux-ubuntu.pa"
+    assert_file_exists "$pa"
+    assert_contains "$(cat "$pa")" "module-native-protocol-unix"
+    assert_not_contains "$(cat "$pa")" "module-native-protocol-tcp"
+
+    # Verify pinned Mozilla GPG key fingerprint & no NOPASSWD in plugin source
+    assert_contains "$(cat "$PLUGIN_FILE")" "35BAA0B33E9EB396F59CA838C0BA5CE6DC6315A3"
+    assert_not_contains "$(cat "$PLUGIN_FILE")" "NOPASSWD: ALL"
+
+    mbf::termux_ubuntu::setup_ubuntu >/dev/null 2>&1
+    assert_called_with "proot-distro" "install ubuntu"
+    assert_called_with "proot-distro" "login ubuntu --user root --shared-tmp"
+
+    # Idempotency: skips `proot-distro install` when rootfs exists
+    : > "$MBF_MOCK_LOG"
+    mkdir -p "${TEST_WORK}/usr/var/lib/proot-distro/installed-rootfs/ubuntu/etc"
+    mbf::termux_ubuntu::setup_ubuntu >/dev/null 2>&1
+    assert_not_called_with "proot-distro" "install ubuntu"
+
+    # Hardened start-ubuntu & stop-ubuntu: UNIX audio socket, no -ac, PID file (no pkill -f)
+    mbf::termux_ubuntu::install_launchers >/dev/null 2>&1
+    local start_bin="${TEST_WORK}/usr/bin/start-ubuntu"
+    local stop_bin="${TEST_WORK}/usr/bin/stop-ubuntu"
+    assert_file_exists "$start_bin"
+    assert_file_exists "$stop_bin"
+    local start_code stop_code
+    start_code="$(grep -v '^[[:space:]]*#' "$start_bin")"
+    stop_code="$(grep -v '^[[:space:]]*#' "$stop_bin")"
+    assert_contains "$start_code" "openbox-session"
+    assert_contains "$start_code" "PULSE_SERVER=unix:/tmp/pulse-ubuntu.sock"
+    assert_not_contains "$start_code" " -ac"
+    assert_not_contains "$start_code" "pkill -f"
+    assert_not_contains "$stop_code" "pkill -f"
+    assert_contains "$stop_code" "termux-ubuntu.pids"
+    bash -n "$start_bin"
+    bash -n "$stop_bin"
+
+    # Controlled via `mbf termux_ubuntu start` and `mbf termux_ubuntu stop`
+    MBF_DRYRUN=1
+    assert_contains "$(mbf::termux_ubuntu::cli start 2>&1)" "start-ubuntu"
+    assert_contains "$(mbf::termux_ubuntu::cli stop 2>&1)" "stop-ubuntu"
+    MBF_DRYRUN=0
+    assert_contains "$(mbf::termux_ubuntu::cli stop 2>&1)" "[stop-ubuntu] Stopped Ubuntu Desktop helpers"
+}
+
+function test_manual_steps_android_sdk_detection() {
+    mock_cmd "getprop" 0 "34"
+    local out34
+    out34="$(mbf::termux_ubuntu::manual_steps)"
+    assert_contains "$out34" "Google Play Store (CH Play)"
+    assert_contains "$out34" "Optional — only if you see [signal 9] crashes"
+    assert_contains "$out34" "Android 14+ (API 34)"
+
+    mock_cmd "getprop" 0 "33"
+    assert_contains "$(mbf::termux_ubuntu::manual_steps)" "Android 12-13 (API 33)"
+}
+
+function test_status_uninstall_and_cli() {
+    export MBF_ENV_TYPE_OVERRIDE="termux"
+    mock_cmd "proot-distro" 0
+
+    mbf::termux_ubuntu::setup_audio >/dev/null 2>&1
+    mbf::termux_ubuntu::install_launchers >/dev/null 2>&1
+
+    local st
+    st="$(mbf::termux_ubuntu::status)"
+    assert_contains "$st" "Desktop : openbox"
+    assert_contains "$st" "storage=0"
+    assert_contains "$st" "Audio   : configured"
+    assert_contains "$st" "Start   :"
+    assert_contains "$st" "Stop    :"
+
+    # Dry-run uninstall keeps both start-ubuntu and stop-ubuntu
+    MBF_DRYRUN=1
+    mbf::termux_ubuntu::uninstall --purge >/dev/null 2>&1
+    assert_file_exists "${TEST_WORK}/usr/bin/start-ubuntu"
+    assert_file_exists "${TEST_WORK}/usr/bin/stop-ubuntu"
+    assert_not_called_with "proot-distro" "remove"
+
+    # Real uninstall removes both start-ubuntu and stop-ubuntu
+    MBF_DRYRUN=0
+    MBF_YES=1
+    mbf::termux_ubuntu::uninstall --purge >/dev/null 2>&1
+    assert_eq "no" "$([ -f "${TEST_WORK}/usr/bin/start-ubuntu" ] && echo yes || echo no)"
+    assert_eq "no" "$([ -f "${TEST_WORK}/usr/bin/stop-ubuntu" ] && echo yes || echo no)"
+    assert_called_with "proot-distro" "remove ubuntu"
+
+    # CLI helper, completion, and dry-run dispatch with --bind-storage
+    local helper_out
+    helper_out="$(mbf::termux_ubuntu::cli --helper)"
+    assert_contains "$helper_out" "mbf termux_ubuntu start"
+    assert_contains "$helper_out" "mbf termux_ubuntu stop"
+    assert_contains "$(mbf::termux_ubuntu::cli --complete 2 mbf termux_ubuntu "")" "start"
+    assert_contains "$(mbf::termux_ubuntu::cli --complete 3 mbf termux_ubuntu install "")" "--bind-storage"
+    export MBF_ENV_TYPE_OVERRIDE="linux"
+    assert_contains "$(mbf::termux_ubuntu::cli install --dry-run --de lxqt --user dev --bind-storage 2>&1)" "bind_storage=1"
+}
+
+run_test_suite "Plugin: termux_ubuntu"

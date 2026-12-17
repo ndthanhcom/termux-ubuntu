@@ -1,0 +1,4 @@
+dist/
+*.mbf.bak
+*.tmp
+.DS_Store
