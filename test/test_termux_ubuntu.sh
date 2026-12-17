@@ -47,6 +47,11 @@ function test_validation_and_preflight() {
     assert_eq "1" "$rc" "Invalid DE should fail"
     MBF_TERMUX_UBUNTU_DE="openbox"
 
+    MBF_TERMUX_UBUNTU_GEOMETRY="notageometry"
+    rc=0; mbf::termux_ubuntu::preflight >/dev/null 2>&1 || rc=$?
+    assert_eq "1" "$rc" "Invalid geometry should fail"
+    MBF_TERMUX_UBUNTU_GEOMETRY="1280x720"
+
     MBF_TERMUX_UBUNTU_USER="Bad User!"
     rc=0; mbf::termux_ubuntu::preflight >/dev/null 2>&1 || rc=$?
     assert_eq "1" "$rc" "Invalid username should fail"
@@ -62,26 +67,28 @@ function test_dryrun_install_no_mutations_and_manual_steps() {
     out="$(mbf::termux_ubuntu::install 2>&1)"
     assert_contains "$out" "[DRYRUN]"
     assert_contains "$out" "de=openbox"
-    assert_contains "$out" "lxterminal"
+    assert_contains "$out" "tigervnc"
     assert_contains "$out" "firefox [low-process]"
+    assert_contains "$out" "vnc=127.0.0.1:5901"
     assert_contains "$out" "bind_storage=0"
     assert_contains "$out" "Google Play Store (CH Play)"
+    assert_contains "$out" "127.0.0.1:5901"
     assert_contains "$out" "Optional — only if you see [signal 9] crashes"
     assert_not_called_with "pkg"
-    assert_not_called_with "proot-distro"
+    assert_not_called_with "proot-distro" "install"
+    assert_not_called_with "proot-distro" "login"
     assert_eq "no" "$([ -f "${TEST_WORK}/usr/bin/start-ubuntu" ] && echo yes || echo no)"
     assert_eq "no" "$([ -f "${TEST_WORK}/usr/bin/stop-ubuntu" ] && echo yes || echo no)"
 }
 
-function test_hardened_audio_launchers_and_ubuntu_provisioning() {
+function test_hardened_vnc_audio_launchers_and_ubuntu_provisioning() {
     export MBF_ENV_TYPE_OVERRIDE="termux"
     mock_cmd "pkg" 0
     mock_cmd "proot-distro" 0
 
     mbf::termux_ubuntu::install_deps >/dev/null 2>&1
-    assert_called_with "pkg" "install -y x11-repo"
-    assert_called_with "pkg" "termux-x11-nightly"
-    assert_called_with "pkg" "virglrenderer-android"
+    assert_called_with "pkg" "install -y proot-distro pulseaudio"
+    assert_not_called_with "pkg" "termux-x11"
 
     # Hardened PulseAudio: UNIX socket (no TCP 127.0.0.1:4713)
     mbf::termux_ubuntu::setup_audio >/dev/null 2>&1
@@ -98,13 +105,13 @@ function test_hardened_audio_launchers_and_ubuntu_provisioning() {
     assert_called_with "proot-distro" "install ubuntu"
     assert_called_with "proot-distro" "login ubuntu --user root --shared-tmp"
 
-    # Idempotency: skips `proot-distro install` when rootfs exists
+    # Idempotency via `proot-distro list` fallback (fixes status/install showing missing)
     : > "$MBF_MOCK_LOG"
-    mkdir -p "${TEST_WORK}/usr/var/lib/proot-distro/installed-rootfs/ubuntu/etc"
+    mock_cmd "proot-distro" 0 "  * Ubuntu (24.04)  < ubuntu >  [installed]"
     mbf::termux_ubuntu::setup_ubuntu >/dev/null 2>&1
     assert_not_called_with "proot-distro" "install ubuntu"
 
-    # Hardened start-ubuntu & stop-ubuntu: UNIX audio socket, no -ac, PID file (no pkill -f)
+    # Hardened VNC start-ubuntu & stop-ubuntu: localhost-only VNC, UNIX audio socket, no pkill -f
     mbf::termux_ubuntu::install_launchers >/dev/null 2>&1
     local start_bin="${TEST_WORK}/usr/bin/start-ubuntu"
     local stop_bin="${TEST_WORK}/usr/bin/stop-ubuntu"
@@ -113,12 +120,12 @@ function test_hardened_audio_launchers_and_ubuntu_provisioning() {
     local start_code stop_code
     start_code="$(grep -v '^[[:space:]]*#' "$start_bin")"
     stop_code="$(grep -v '^[[:space:]]*#' "$stop_bin")"
-    assert_contains "$start_code" "openbox-session"
+    assert_contains "$start_code" "vncserver"
+    assert_contains "$start_code" "-localhost yes"
     assert_contains "$start_code" "PULSE_SERVER=unix:/tmp/pulse-ubuntu.sock"
-    assert_not_contains "$start_code" " -ac"
     assert_not_contains "$start_code" "pkill -f"
     assert_not_contains "$stop_code" "pkill -f"
-    assert_contains "$stop_code" "termux-ubuntu.pids"
+    assert_contains "$stop_code" "vncserver -kill"
     bash -n "$start_bin"
     bash -n "$stop_bin"
 
@@ -127,7 +134,7 @@ function test_hardened_audio_launchers_and_ubuntu_provisioning() {
     assert_contains "$(mbf::termux_ubuntu::cli start 2>&1)" "start-ubuntu"
     assert_contains "$(mbf::termux_ubuntu::cli stop 2>&1)" "stop-ubuntu"
     MBF_DRYRUN=0
-    assert_contains "$(mbf::termux_ubuntu::cli stop 2>&1)" "[stop-ubuntu] Stopped Ubuntu Desktop helpers"
+    assert_contains "$(mbf::termux_ubuntu::cli stop 2>&1)" "[stop-ubuntu] Stopped Ubuntu Desktop VNC"
 }
 
 function test_manual_steps_android_sdk_detection() {
@@ -135,7 +142,7 @@ function test_manual_steps_android_sdk_detection() {
     local out34
     out34="$(mbf::termux_ubuntu::manual_steps)"
     assert_contains "$out34" "Google Play Store (CH Play)"
-    assert_contains "$out34" "Optional — only if you see [signal 9] crashes"
+    assert_contains "$out34" "127.0.0.1:5901"
     assert_contains "$out34" "Android 14+ (API 34)"
 
     mock_cmd "getprop" 0 "33"
@@ -144,14 +151,16 @@ function test_manual_steps_android_sdk_detection() {
 
 function test_status_uninstall_and_cli() {
     export MBF_ENV_TYPE_OVERRIDE="termux"
-    mock_cmd "proot-distro" 0
+    mock_cmd "proot-distro" 0 "  * Ubuntu  < ubuntu >  [installed]"
 
     mbf::termux_ubuntu::setup_audio >/dev/null 2>&1
     mbf::termux_ubuntu::install_launchers >/dev/null 2>&1
 
     local st
     st="$(mbf::termux_ubuntu::status)"
+    assert_contains "$st" "Distro  : ubuntu (installed)"
     assert_contains "$st" "Desktop : openbox"
+    assert_contains "$st" "vnc=127.0.0.1:5901"
     assert_contains "$st" "storage=0"
     assert_contains "$st" "Audio   : configured"
     assert_contains "$st" "Start   :"
@@ -172,15 +181,15 @@ function test_status_uninstall_and_cli() {
     assert_eq "no" "$([ -f "${TEST_WORK}/usr/bin/stop-ubuntu" ] && echo yes || echo no)"
     assert_called_with "proot-distro" "remove ubuntu"
 
-    # CLI helper, completion, and dry-run dispatch with --bind-storage
+    # CLI helper, completion, and dry-run dispatch with --geometry & --bind-storage
     local helper_out
     helper_out="$(mbf::termux_ubuntu::cli --helper)"
     assert_contains "$helper_out" "mbf termux_ubuntu start"
     assert_contains "$helper_out" "mbf termux_ubuntu stop"
     assert_contains "$(mbf::termux_ubuntu::cli --complete 2 mbf termux_ubuntu "")" "start"
-    assert_contains "$(mbf::termux_ubuntu::cli --complete 3 mbf termux_ubuntu install "")" "--bind-storage"
+    assert_contains "$(mbf::termux_ubuntu::cli --complete 3 mbf termux_ubuntu install "")" "--geometry"
     export MBF_ENV_TYPE_OVERRIDE="linux"
-    assert_contains "$(mbf::termux_ubuntu::cli install --dry-run --de lxqt --user dev --bind-storage 2>&1)" "bind_storage=1"
+    assert_contains "$(mbf::termux_ubuntu::cli install --dry-run --de lxqt --geometry 1920x1080 --bind-storage 2>&1)" "geometry=1920x1080"
 }
 
 run_test_suite "Plugin: termux_ubuntu"

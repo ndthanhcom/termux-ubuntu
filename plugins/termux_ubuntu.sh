@@ -5,7 +5,7 @@
 # ==============================================================================
 # mbf plugin: termux_ubuntu
 # Simple, hardened, idempotent Ubuntu Desktop installer for Termux on Android
-# (proot-distro + Termux-X11 + PulseAudio UNIX socket + Openbox + Firefox + VirGL).
+# (CH Play Termux + proot-distro + TigerVNC + PulseAudio UNIX socket + Openbox + Firefox).
 # ==============================================================================
 
 # mbf:state_start
@@ -13,8 +13,8 @@ MBF_REQUIREMENTS="${MBF_REQUIREMENTS:-pkg proot-distro}"
 MBF_TERMUX_UBUNTU_DISTRO="${MBF_TERMUX_UBUNTU_DISTRO:-ubuntu}"
 MBF_TERMUX_UBUNTU_USER="${MBF_TERMUX_UBUNTU_USER:-ubuntu}"
 MBF_TERMUX_UBUNTU_DE="${MBF_TERMUX_UBUNTU_DE:-openbox}"
-MBF_TERMUX_UBUNTU_DISPLAY="${MBF_TERMUX_UBUNTU_DISPLAY:-:0}"
-MBF_TERMUX_UBUNTU_GPU="${MBF_TERMUX_UBUNTU_GPU:-auto}"
+MBF_TERMUX_UBUNTU_DISPLAY="${MBF_TERMUX_UBUNTU_DISPLAY:-:1}"
+MBF_TERMUX_UBUNTU_GEOMETRY="${MBF_TERMUX_UBUNTU_GEOMETRY:-1280x720}"
 # HARDENING: Keep Android shared storage unmounted by default so Ubuntu apps
 # (e.g. Firefox) cannot read/write phone Downloads/Photos unless explicitly opted in.
 MBF_TERMUX_UBUNTU_BIND_STORAGE="${MBF_TERMUX_UBUNTU_BIND_STORAGE:-0}"
@@ -34,14 +34,14 @@ function _mbf_termux_ubuntu_prefix() {
     printf '%s\n' "${pfx:-${PREFIX:-/data/data/com.termux/files/usr}}"
 }
 
+function _mbf_termux_ubuntu_vnc_port() {
+    printf '%d\n' "$((5900 + ${MBF_TERMUX_UBUNTU_DISPLAY#:}))"
+}
+
 function _mbf_termux_ubuntu_validate() {
     case "${MBF_TERMUX_UBUNTU_DE}" in
         openbox|lxqt|xfce) ;;
         *) mbf::log::error "Unsupported DE '${MBF_TERMUX_UBUNTU_DE}' (expected: openbox|lxqt|xfce)"; return 1 ;;
-    esac
-    case "${MBF_TERMUX_UBUNTU_GPU}" in
-        auto|none) ;;
-        *) mbf::log::error "Unsupported GPU mode '${MBF_TERMUX_UBUNTU_GPU}' (expected: auto|none)"; return 1 ;;
     esac
     # HARDENING: Strict allowlist regexes prevent shell/argument injection when
     # config values are rendered into generated start-ubuntu / stop-ubuntu scripts.
@@ -50,7 +50,11 @@ function _mbf_termux_ubuntu_validate() {
         return 1
     fi
     if [[ ! "${MBF_TERMUX_UBUNTU_DISPLAY}" =~ ^:[0-9]+$ ]]; then
-        mbf::log::error "Invalid display '${MBF_TERMUX_UBUNTU_DISPLAY}' (expected ':0', ':1', ...)"
+        mbf::log::error "Invalid display '${MBF_TERMUX_UBUNTU_DISPLAY}' (expected ':1', ':2', ...)"
+        return 1
+    fi
+    if [[ ! "${MBF_TERMUX_UBUNTU_GEOMETRY}" =~ ^[0-9]+x[0-9]+$ ]]; then
+        mbf::log::error "Invalid geometry '${MBF_TERMUX_UBUNTU_GEOMETRY}' (expected e.g. '1280x720')"
         return 1
     fi
     if [[ ! "${MBF_TERMUX_UBUNTU_DISTRO}" =~ ^[a-zA-Z0-9._-]+$ ]]; then
@@ -88,7 +92,13 @@ function _mbf_termux_ubuntu_android_sdk() {
 function _mbf_termux_ubuntu_rootfs_installed() {
     local rootfs
     rootfs="$(_mbf_termux_ubuntu_prefix)/var/lib/proot-distro/installed-rootfs/${MBF_TERMUX_UBUNTU_DISTRO}"
-    [ -d "$rootfs" ] && [ -n "$(ls -A "$rootfs" 2>/dev/null || true)" ]
+    if [ -d "$rootfs" ] && [ -n "$(ls -A "$rootfs" 2>/dev/null || true)" ]; then
+        return 0
+    fi
+    if command -v proot-distro >/dev/null 2>&1; then
+        proot-distro list 2>/dev/null | grep -Eiq "(^|[[:space:]])${MBF_TERMUX_UBUNTU_DISTRO}([[:space:]]|$).*installed" && return 0
+    fi
+    return 1
 }
 
 # ------------------------------------------------------------------------------
@@ -115,16 +125,12 @@ function mbf::termux_ubuntu::preflight() {
     return 0
 }
 
-# Install required Termux packages (x11-repo, proot-distro, termux-x11-nightly, pulseaudio, optional virgl)
+# Install required Termux packages (proot-distro + pulseaudio; no x11-repo/APK needed for VNC)
 function mbf::termux_ubuntu::install_deps() {
     _mbf_termux_ubuntu_validate || return 1
 
-    local -a pkgs=(proot-distro pulseaudio termux-x11-nightly)
-    [ "$MBF_TERMUX_UBUNTU_GPU" == "auto" ] && pkgs+=(virglrenderer-android)
-
     mbf::exec::run pkg update -y || return 1
-    mbf::exec::run pkg install -y x11-repo || return 1
-    mbf::exec::run pkg install -y "${pkgs[@]}" || return 1
+    mbf::exec::run pkg install -y proot-distro pulseaudio || return 1
     return 0
 }
 
@@ -141,7 +147,7 @@ function mbf::termux_ubuntu::setup_audio() {
     mbf::config::ensure "$dropin" "load-module module-native-protocol-unix socket=${sock_path} auth-anonymous=1"
 }
 
-# Install Ubuntu via proot-distro and provision lightweight DE, terminal, low-process Firefox (.deb), and non-root user
+# Install Ubuntu via proot-distro and provision lightweight DE, TigerVNC, terminal, low-process Firefox (.deb), and user
 function mbf::termux_ubuntu::setup_ubuntu() {
     _mbf_termux_ubuntu_validate || return 1
 
@@ -151,25 +157,28 @@ function mbf::termux_ubuntu::setup_ubuntu() {
         mbf::log::info "proot-distro '${MBF_TERMUX_UBUNTU_DISTRO}' already installed; skipping base install."
     fi
 
-    local de_pkgs
+    local de_pkgs session_cmd
     de_pkgs="$(_mbf_termux_ubuntu_de_pkgs)" || return 1
+    session_cmd="$(_mbf_termux_ubuntu_session_cmd)" || return 1
 
-    if mbf::is_dryrun "Would provision Ubuntu '${MBF_TERMUX_UBUNTU_DISTRO}' (de=${MBF_TERMUX_UBUNTU_DE}, user=${MBF_TERMUX_UBUNTU_USER}, pkgs='${de_pkgs} firefox [low-process]')"; then
+    if mbf::is_dryrun "Would provision Ubuntu '${MBF_TERMUX_UBUNTU_DISTRO}' (de=${MBF_TERMUX_UBUNTU_DE}, user=${MBF_TERMUX_UBUNTU_USER}, vnc=${MBF_TERMUX_UBUNTU_DISPLAY}, pkgs='${de_pkgs} tigervnc firefox [low-process]')"; then
         return 0
     fi
 
-    mbf::log::info "Provisioning Ubuntu desktop (${MBF_TERMUX_UBUNTU_DE}, terminal, Firefox) for user '${MBF_TERMUX_UBUNTU_USER}'..."
+    mbf::log::info "Provisioning Ubuntu desktop (${MBF_TERMUX_UBUNTU_DE}, TigerVNC, terminal, Firefox) for user '${MBF_TERMUX_UBUNTU_USER}'..."
     proot-distro login "$MBF_TERMUX_UBUNTU_DISTRO" --user root --shared-tmp -- bash -s \
-        "$MBF_TERMUX_UBUNTU_USER" "$MBF_TERMUX_UBUNTU_DE" "$de_pkgs" <<'EOF'
+        "$MBF_TERMUX_UBUNTU_USER" "$MBF_TERMUX_UBUNTU_DE" "$de_pkgs" "$session_cmd" <<'EOF'
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 UBUNTU_USER="$1"
 DE_NAME="$2"
 DE_PKGS="$3"
+SESSION_CMD="$4"
 
 apt-get update -qq
 # shellcheck disable=SC2086
-apt-get install -y -qq sudo locales dbus-x11 pulseaudio-utils wget gpg ca-certificates $DE_PKGS
+apt-get install -y -qq sudo locales dbus-x11 pulseaudio-utils wget gpg ca-certificates \
+    tigervnc-standalone-server tigervnc-common $DE_PKGS
 
 # Install native Firefox .deb from Mozilla's official APT repo (Ubuntu's default firefox is a Snap stub)
 install -d -m 0755 /etc/apt/keyrings
@@ -229,27 +238,45 @@ fi
 sed -i 's/^#[[:space:]]*en_US.UTF-8/en_US.UTF-8/' /etc/locale.gen 2>/dev/null || true
 locale-gen en_US.UTF-8 >/dev/null 2>&1 || true
 
+USER_HOME="/root"
 if [ "$UBUNTU_USER" != "root" ]; then
     id -u "$UBUNTU_USER" >/dev/null 2>&1 || useradd -m -s /bin/bash "$UBUNTU_USER"
     # HARDENING: Grant standard `sudo` group membership without passwordless sudo so
     # a compromised browser/app cannot silently escalate inside the container.
     usermod -aG sudo "$UBUNTU_USER" 2>/dev/null || true
+    USER_HOME="/home/${UBUNTU_USER}"
 fi
+
+# Configure TigerVNC xstartup to launch the chosen desktop session
+install -d -m 0700 "${USER_HOME}/.vnc"
+cat <<XEOF > "${USER_HOME}/.vnc/xstartup"
+#!/bin/sh
+unset SESSION_MANAGER
+unset DBUS_SESSION_BUS_ADDRESS
+export PULSE_SERVER=unix:/tmp/pulse-ubuntu.sock
+export XDG_RUNTIME_DIR=/tmp
+exec dbus-launch --exit-with-session ${SESSION_CMD}
+XEOF
+chmod 755 "${USER_HOME}/.vnc/xstartup"
+if [ "$UBUNTU_USER" != "root" ]; then
+    chown -R "${UBUNTU_USER}:" "${USER_HOME}/.vnc"
+fi
+
 apt-get clean >/dev/null 2>&1 || true
 EOF
 }
 
-# Install separate `start-ubuntu` and `stop-ubuntu` scripts into $PREFIX/bin
+# Install separate `start-ubuntu` and `stop-ubuntu` VNC scripts into $PREFIX/bin
 function mbf::termux_ubuntu::install_launchers() {
     _mbf_termux_ubuntu_validate || return 1
 
-    local pfx start_bin stop_bin session_cmd
+    local pfx start_bin stop_bin vnc_port
     pfx="$(_mbf_termux_ubuntu_prefix)"
     start_bin="${pfx}/bin/start-ubuntu"
     stop_bin="${pfx}/bin/stop-ubuntu"
-    session_cmd="$(_mbf_termux_ubuntu_session_cmd)" || return 1
+    vnc_port="$(_mbf_termux_ubuntu_vnc_port)"
 
-    if mbf::is_dryrun "Would install ${start_bin} and ${stop_bin} (distro=${MBF_TERMUX_UBUNTU_DISTRO}, user=${MBF_TERMUX_UBUNTU_USER}, display=${MBF_TERMUX_UBUNTU_DISPLAY}, cmd=${session_cmd}, bind_storage=${MBF_TERMUX_UBUNTU_BIND_STORAGE})"; then
+    if mbf::is_dryrun "Would install ${start_bin} and ${stop_bin} (distro=${MBF_TERMUX_UBUNTU_DISTRO}, user=${MBF_TERMUX_UBUNTU_USER}, vnc=127.0.0.1:${vnc_port}, geometry=${MBF_TERMUX_UBUNTU_GEOMETRY}, bind_storage=${MBF_TERMUX_UBUNTU_BIND_STORAGE})"; then
         return 0
     fi
 
@@ -260,49 +287,31 @@ function mbf::termux_ubuntu::install_launchers() {
 set -euo pipefail
 
 RUNTIME_TMP="\${TMPDIR:-/tmp}"
-PID_FILE="\${RUNTIME_TMP}/termux-ubuntu.pids"
-
-# Ensure any previous session helpers are stopped cleanly before starting
-"${stop_bin}" >/dev/null 2>&1 || true
-trap '"${stop_bin}" >/dev/null 2>&1 || true' EXIT INT TERM
 
 # HARDENING: Restrict temp/socket directory permissions to the Termux user.
 chmod 700 "\$RUNTIME_TMP" 2>/dev/null || true
-umask 077
-: > "\$PID_FILE"
-
 pulseaudio --start --exit-idle-time=-1 2>/dev/null || true
 
-GALLIUM_ENV=()
-if [ "${MBF_TERMUX_UBUNTU_GPU}" = "auto" ] && command -v virgl_test_server_android >/dev/null 2>&1; then
-    virgl_test_server_android >/dev/null 2>&1 &
-    printf '%s\n' "\$!" >> "\$PID_FILE"
-    GALLIUM_ENV=(GALLIUM_DRIVER=virpipe MESA_NO_ERROR=1)
-fi
-
-command -v am >/dev/null 2>&1 && am start --user 0 -n com.termux.x11/com.termux.x11.MainActivity >/dev/null 2>&1 || true
-
-# HARDENING: Launch termux-x11 WITHOUT '-ac' so X11 access control stays enabled;
-# share host ~/.Xauthority cookie into the container when present.
-XDG_RUNTIME_DIR="\$RUNTIME_TMP" termux-x11 "${MBF_TERMUX_UBUNTU_DISPLAY}" >/dev/null 2>&1 &
-printf '%s\n' "\$!" >> "\$PID_FILE"
-sleep 1
-
 BIND_ARGS=()
-XAUTH_ENV=()
-if [ -f "\${HOME}/.Xauthority" ]; then
-    BIND_ARGS+=(--bind "\${HOME}/.Xauthority:/tmp/.Xauthority")
-    XAUTH_ENV=(XAUTHORITY=/tmp/.Xauthority)
-fi
 # HARDENING: Only mount Android shared storage when explicitly enabled (--bind-storage).
 if [ "${MBF_TERMUX_UBUNTU_BIND_STORAGE}" = "1" ] && [ -d "\${HOME}/storage/shared" ]; then
     BIND_ARGS+=(--bind "\${HOME}/storage/shared:/mnt/android-storage")
 fi
 
-# HARDENING: Connect PulseAudio over the private UNIX socket in --shared-tmp (no TCP port).
-proot-distro login "${MBF_TERMUX_UBUNTU_DISTRO}" --user "${MBF_TERMUX_UBUNTU_USER}" --shared-tmp "\${BIND_ARGS[@]}" -- \\
-    env LANG=en_US.UTF-8 DISPLAY="${MBF_TERMUX_UBUNTU_DISPLAY}" PULSE_SERVER=unix:/tmp/pulse-ubuntu.sock XDG_RUNTIME_DIR=/tmp "\${XAUTH_ENV[@]}" "\${GALLIUM_ENV[@]}" \\
-    dbus-launch --exit-with-session ${session_cmd}
+# Prompt to set a VNC password on first launch (never hardcode a default password)
+proot-distro login "${MBF_TERMUX_UBUNTU_DISTRO}" --user "${MBF_TERMUX_UBUNTU_USER}" --shared-tmp "\${BIND_ARGS[@]}" -- bash -euo pipefail -c '
+    if [ ! -f "\${HOME}/.vnc/passwd" ]; then
+        printf "[start-ubuntu] First-time setup: please create a VNC password.\n"
+        vncpasswd
+    fi
+    vncserver -kill "${MBF_TERMUX_UBUNTU_DISPLAY}" >/dev/null 2>&1 || true
+    # HARDENING: Bind TigerVNC strictly to localhost (127.0.0.1) so it is never exposed to Wi-Fi/LAN.
+    PULSE_SERVER=unix:/tmp/pulse-ubuntu.sock XDG_RUNTIME_DIR=/tmp \
+        vncserver "${MBF_TERMUX_UBUNTU_DISPLAY}" -localhost yes -geometry "${MBF_TERMUX_UBUNTU_GEOMETRY}" -depth 24
+'
+
+printf '[start-ubuntu] Ubuntu Desktop VNC running on 127.0.0.1:%s (display %s)\n' "${vnc_port}" "${MBF_TERMUX_UBUNTU_DISPLAY}"
+printf '[start-ubuntu] Connect using your VNC Viewer app -> 127.0.0.1:%s\n' "${vnc_port}"
 EOF
 
     cat <<EOF > "$stop_bin"
@@ -310,20 +319,17 @@ EOF
 set -euo pipefail
 
 RUNTIME_TMP="\${TMPDIR:-/tmp}"
-PID_FILE="\${RUNTIME_TMP}/termux-ubuntu.pids"
 DISP_IDX="${MBF_TERMUX_UBUNTU_DISPLAY#:}"
 
-# HARDENING: Kill only the exact PIDs recorded by start-ubuntu instead of broad 'pkill -f'.
-if [ -f "\$PID_FILE" ]; then
-    while IFS= read -r pid; do
-        [[ "\$pid" =~ ^[0-9]+$ ]] && kill "\$pid" 2>/dev/null || true
-    done < "\$PID_FILE"
-    rm -f "\$PID_FILE"
+# HARDENING: Stop only the targeted VNC display inside proot-distro instead of broad 'pkill -f'.
+if command -v proot-distro >/dev/null 2>&1; then
+    proot-distro login "${MBF_TERMUX_UBUNTU_DISTRO}" --user "${MBF_TERMUX_UBUNTU_USER}" --shared-tmp -- \
+        vncserver -kill "${MBF_TERMUX_UBUNTU_DISPLAY}" >/dev/null 2>&1 || true
 fi
 
 command -v pulseaudio >/dev/null 2>&1 && pulseaudio --kill 2>/dev/null || true
 rm -f "\${RUNTIME_TMP}/pulse-ubuntu.sock" "\${RUNTIME_TMP}/.X\${DISP_IDX}-lock" "\${RUNTIME_TMP}/.X11-unix/X\${DISP_IDX}" 2>/dev/null || true
-printf '[stop-ubuntu] Stopped Ubuntu Desktop helpers for display %s.\n' "${MBF_TERMUX_UBUNTU_DISPLAY}"
+printf '[stop-ubuntu] Stopped Ubuntu Desktop VNC on display %s.\n' "${MBF_TERMUX_UBUNTU_DISPLAY}"
 EOF
 
     chmod 755 "$start_bin" "$stop_bin"
@@ -331,7 +337,7 @@ EOF
     return 0
 }
 
-# Start Ubuntu Desktop via the installed `start-ubuntu` script
+# Start Ubuntu Desktop VNC server via the installed `start-ubuntu` script
 function mbf::termux_ubuntu::start() {
     local start_bin
     start_bin="$(_mbf_termux_ubuntu_prefix)/bin/start-ubuntu"
@@ -342,7 +348,7 @@ function mbf::termux_ubuntu::start() {
     mbf::exec::run "$start_bin"
 }
 
-# Stop Ubuntu Desktop helpers via the installed `stop-ubuntu` script
+# Stop Ubuntu Desktop VNC server & helpers via the installed `stop-ubuntu` script
 function mbf::termux_ubuntu::stop() {
     local stop_bin
     stop_bin="$(_mbf_termux_ubuntu_prefix)/bin/stop-ubuntu"
@@ -355,24 +361,28 @@ function mbf::termux_ubuntu::stop() {
 
 # Print concise manual Android/Termux steps that cannot be automated
 function mbf::termux_ubuntu::manual_steps() {
-    local sdk=""
+    local sdk="" vnc_port
     sdk="$(_mbf_termux_ubuntu_android_sdk || true)"
+    vnc_port="$(_mbf_termux_ubuntu_vnc_port)"
 
-    printf '\n=== Manual Actions on Android ===\n'
-    printf '1. Termux & Termux-X11 Apps (Required):\n'
-    printf '   - Install Termux from Google Play Store (CH Play).\n'
-    printf '   - If `pkg update` fails on a fresh install, run `termux-change-repo` once.\n'
-    printf '   - Install Termux-X11 companion APK: https://github.com/termux/termux-x11/releases\n'
+    printf '\n=== Manual Actions on Android (100%% CH Play Compatible) ===\n'
+    printf '1. Required Apps from Google Play Store (CH Play):\n'
+    printf '   - Termux (if `pkg update` fails on a fresh install, run `termux-change-repo` once).\n'
+    printf '   - Any VNC Viewer app (e.g., RealVNC Viewer, AVNC, or bVNC).\n'
+    printf '2. Connect to Your Ubuntu Desktop:\n'
+    printf '   - Start VNC: mbf termux_ubuntu start  (sets your VNC password on first run)\n'
+    printf '   - Open your VNC Viewer app and connect to: 127.0.0.1:%s\n' "$vnc_port"
+    printf '   - Stop VNC : mbf termux_ubuntu stop\n'
     if [ "$MBF_TERMUX_UBUNTU_USER" != "root" ]; then
-        printf '2. Ubuntu Admin Tasks (Optional):\n'
+        printf '3. Ubuntu Admin Tasks (Optional):\n'
         printf '   - For root maintenance, run: proot-distro login %s\n' "$MBF_TERMUX_UBUNTU_DISTRO"
         printf '   - Or set a password for sudo: proot-distro login %s -- passwd %s\n' "$MBF_TERMUX_UBUNTU_DISTRO" "$MBF_TERMUX_UBUNTU_USER"
     fi
     if [ "$MBF_TERMUX_UBUNTU_BIND_STORAGE" == "1" ] && [ ! -d "${HOME:-/tmp}/storage/shared" ]; then
-        printf '3. Shared Storage (Requested via --bind-storage):\n'
+        printf '4. Shared Storage (Requested via --bind-storage):\n'
         printf '   - Run `termux-setup-storage` in Termux to mount phone storage at /mnt/android-storage.\n'
     fi
-    printf '4. Troubleshooting — Android 12+ Phantom Process Killer (Optional — only if you see [signal 9] crashes):\n'
+    printf '5. Troubleshooting — Android 12+ Phantom Process Killer (Optional — only if you see [signal 9] crashes):\n'
     printf '   - Openbox + low-process Firefox are configured by default to minimize child processes.\n'
     if [ -n "$sdk" ] && [ "$sdk" -ge 34 ]; then
         printf '   - Android 14+ (API %s): Settings -> Developer options -> Disable child process restrictions\n' "$sdk"
@@ -383,9 +393,7 @@ function mbf::termux_ubuntu::manual_steps() {
         printf '   - Android 14+: Settings -> Developer options -> Disable child process restrictions\n'
         printf '   - Android 12-13 (ADB): adb shell "/system/bin/device_config put activity_manager max_phantom_processes 2147483647"\n'
     fi
-    printf '   - Also consider setting Battery to "Unrestricted" for Termux & Termux-X11 if suspended in background.\n'
-    printf '=> Start desktop: mbf termux_ubuntu start  (or: start-ubuntu)\n'
-    printf '=> Stop desktop : mbf termux_ubuntu stop   (or: stop-ubuntu)\n\n'
+    printf '   - Also consider setting Battery to "Unrestricted" for Termux if suspended in background.\n\n'
     return 0
 }
 
@@ -401,19 +409,20 @@ function mbf::termux_ubuntu::install() {
     if mbf::is_dryrun; then
         mbf::log::ok "Dry-run complete. No changes were made."
     else
-        mbf::log::ok "Ubuntu Desktop ready! Run 'mbf termux_ubuntu start' to launch."
+        mbf::log::ok "Ubuntu Desktop ready! Run 'mbf termux_ubuntu start' to launch VNC."
     fi
     return 0
 }
 
 # Show concise installation status
 function mbf::termux_ubuntu::status() {
-    local pfx
+    local pfx vnc_port
     pfx="$(_mbf_termux_ubuntu_prefix)"
+    vnc_port="$(_mbf_termux_ubuntu_vnc_port)"
     printf 'Env     : %s\n' "$(mbf::system::env_type)"
     printf 'Distro  : %s (%s)\n' "$MBF_TERMUX_UBUNTU_DISTRO" "$(_mbf_termux_ubuntu_rootfs_installed && echo installed || echo missing)"
-    printf 'Desktop : %s (user=%s, display=%s, gpu=%s, storage=%s)\n' \
-        "$MBF_TERMUX_UBUNTU_DE" "$MBF_TERMUX_UBUNTU_USER" "$MBF_TERMUX_UBUNTU_DISPLAY" "$MBF_TERMUX_UBUNTU_GPU" "$MBF_TERMUX_UBUNTU_BIND_STORAGE"
+    printf 'Desktop : %s (user=%s, vnc=127.0.0.1:%s, geometry=%s, storage=%s)\n' \
+        "$MBF_TERMUX_UBUNTU_DE" "$MBF_TERMUX_UBUNTU_USER" "$vnc_port" "$MBF_TERMUX_UBUNTU_GEOMETRY" "$MBF_TERMUX_UBUNTU_BIND_STORAGE"
     printf 'Audio   : %s\n' "$([ -f "${pfx}/etc/pulse/default.pa.d/termux-ubuntu.pa" ] && echo configured || echo missing)"
     printf 'Start   : %s\n' "$([ -x "${pfx}/bin/start-ubuntu" ] && echo "${pfx}/bin/start-ubuntu" || echo missing)"
     printf 'Stop    : %s\n' "$([ -x "${pfx}/bin/stop-ubuntu" ] && echo "${pfx}/bin/stop-ubuntu" || echo missing)"
@@ -431,8 +440,7 @@ function mbf::termux_ubuntu::uninstall() {
         "${pfx}/bin/start-ubuntu" \
         "${pfx}/bin/stop-ubuntu" \
         "${pfx}/etc/pulse/default.pa.d/termux-ubuntu.pa" \
-        "${pfx}/tmp/pulse-ubuntu.sock" \
-        "${pfx}/tmp/termux-ubuntu.pids" || return 1
+        "${pfx}/tmp/pulse-ubuntu.sock" || return 1
 
     if [ "$purge" -eq 1 ]; then
         mbf::is_dryrun "Would remove proot-distro '${MBF_TERMUX_UBUNTU_DISTRO}'" && return 0
@@ -452,11 +460,11 @@ function mbf::termux_ubuntu::cli() {
     case "$sub" in
         ""|--helper|-h|--help)
             printf '  %-43s %s\n' \
-                "mbf termux_ubuntu install [--dry-run] [...]" "Install Ubuntu Desktop (openbox|lxqt|xfce, Firefox)" \
-                "mbf termux_ubuntu start [--dry-run]" "Start Ubuntu Desktop via start-ubuntu" \
-                "mbf termux_ubuntu stop [--dry-run]" "Stop Ubuntu Desktop helpers via stop-ubuntu" \
+                "mbf termux_ubuntu install [--dry-run] [...]" "Install Ubuntu Desktop + VNC (openbox|lxqt|xfce, Firefox)" \
+                "mbf termux_ubuntu start [--dry-run]" "Start Ubuntu VNC server via start-ubuntu" \
+                "mbf termux_ubuntu stop [--dry-run]" "Stop Ubuntu VNC server via stop-ubuntu" \
                 "mbf termux_ubuntu status" "Show installation status" \
-                "mbf termux_ubuntu manual" "Show manual Android steps & troubleshooting" \
+                "mbf termux_ubuntu manual" "Show manual Android steps & VNC connect guide" \
                 "mbf termux_ubuntu uninstall [--purge]" "Remove launchers, audio config & optional rootfs"
             return 0
             ;;
@@ -468,7 +476,7 @@ function mbf::termux_ubuntu::cli() {
             if [ "$cword" -eq 2 ]; then
                 compgen -W "install start stop status manual uninstall" -- "$cur"
             else
-                compgen -W "--dry-run --de --user --gpu --display --bind-storage --purge --yes" -- "$cur"
+                compgen -W "--dry-run --de --user --display --geometry --bind-storage --purge --yes" -- "$cur"
             fi
             return 0
             ;;
@@ -481,8 +489,8 @@ function mbf::termux_ubuntu::cli() {
             -y|--yes)       export MBF_YES=1 ;;
             --de)           shift; MBF_TERMUX_UBUNTU_DE="${1:-}" ;;
             --user)         shift; MBF_TERMUX_UBUNTU_USER="${1:-}" ;;
-            --gpu)          shift; MBF_TERMUX_UBUNTU_GPU="${1:-}" ;;
             --display)      shift; MBF_TERMUX_UBUNTU_DISPLAY="${1:-}" ;;
+            --geometry)     shift; MBF_TERMUX_UBUNTU_GEOMETRY="${1:-}" ;;
             --distro)       shift; MBF_TERMUX_UBUNTU_DISTRO="${1:-}" ;;
             --bind-storage) MBF_TERMUX_UBUNTU_BIND_STORAGE=1 ;;
             --purge)        purge=1 ;;
