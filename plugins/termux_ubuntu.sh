@@ -354,10 +354,11 @@ RUNTIME_TMP="\${TMPDIR:-/tmp}"
 PID_FILE="\${RUNTIME_TMP}/termux-ubuntu.pid"
 DISP_IDX="${MBF_TERMUX_UBUNTU_DISPLAY#:}"
 
-# HARDENING: Stop only the exact session PID recorded by start-ubuntu instead of broad 'pkill -f'.
+# HARDENING: Stop only the exact session PID (and its direct children) recorded by start-ubuntu.
 if [ -f "\$PID_FILE" ]; then
     pid="\$(cat "\$PID_FILE" 2>/dev/null || true)"
     if [[ "\$pid" =~ ^[0-9]+$ ]]; then
+        pkill -P "\$pid" 2>/dev/null || true
         kill "\$pid" 2>/dev/null || true
     fi
     rm -f "\$PID_FILE"
@@ -471,6 +472,11 @@ function mbf::termux_ubuntu::uninstall() {
 
     local pfx
     pfx="$(_mbf_termux_ubuntu_prefix)"
+    # Stop any running VNC/proot session first so `proot-distro remove` does not fail with "container is busy"
+    if [ -x "${pfx}/bin/stop-ubuntu" ] && ! mbf::is_dryrun; then
+        mbf::termux_ubuntu::stop >/dev/null 2>&1 || true
+    fi
+
     mbf::exec::run rm -f \
         "${pfx}/bin/start-ubuntu" \
         "${pfx}/bin/stop-ubuntu" \
