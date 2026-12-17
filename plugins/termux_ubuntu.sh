@@ -66,8 +66,8 @@ function _mbf_termux_ubuntu_validate() {
 
 function _mbf_termux_ubuntu_de_pkgs() {
     case "${MBF_TERMUX_UBUNTU_DE}" in
-        lxqt) printf 'lxqt-core openbox qterminal\n' ;;
-        xfce) printf 'xfce4 xfce4-goodies xfce4-terminal\n' ;;
+        lxqt) printf 'lxqt-core openbox qterminal fonts-dejavu-core\n' ;;
+        xfce) printf 'xfce4 xfce4-terminal fonts-dejavu-core\n' ;;
         *)    return 1 ;;
     esac
 }
@@ -193,12 +193,19 @@ UBUNTU_USER="$1"
 DE_PKGS="$2"
 SESSION_CMD="$3"
 
-apt-get update -qq
-# shellcheck disable=SC2086
-apt-get install -y -qq sudo locales dbus-x11 pulseaudio-utils wget gpg ca-certificates \
-    tigervnc-standalone-server tigervnc-common $DE_PKGS
+# Use live dpkg progress bar and skip heavy recommended packages (e.g. papirus-icon-theme,
+# which has 100k+ tiny files and takes 10+ minutes to unpack under proot).
+APT_OPTS=(-y --no-install-recommends -o Dpkg::Progress-Fancy=1)
 
-# Install native Firefox .deb from Mozilla's official APT repo (Ubuntu's default firefox is a Snap stub)
+printf '\n[1/4] Updating Ubuntu apt index...\n'
+apt-get update
+
+printf '\n[2/4] Installing desktop (%s) & TigerVNC (skipping heavy icon packs)...\n' "$DE_PKGS"
+# shellcheck disable=SC2086
+apt-get install "${APT_OPTS[@]}" sudo locales dbus-x11 pulseaudio-utils wget gpg ca-certificates \
+    tigervnc-standalone-server tigervnc-common $DE_PKGS papirus-icon-theme-
+
+printf '\n[3/4] Installing native Firefox (.deb) from Mozilla APT repo...\n'
 install -d -m 0755 /etc/apt/keyrings
 if [ ! -f /etc/apt/keyrings/packages.mozilla.org.asc ]; then
     # HARDENING: Pin and verify Mozilla's official APT GPG key fingerprint before trusting it.
@@ -219,11 +226,13 @@ printf 'deb [signed-by=/etc/apt/keyrings/packages.mozilla.org.asc] https://packa
     > /etc/apt/sources.list.d/mozilla.list
 printf 'Package: *\nPin: origin packages.mozilla.org\nPin-Priority: 1000\n' \
     > /etc/apt/preferences.d/mozilla
-apt-get update -qq
-apt-get install -y -qq firefox
+apt-get update
+apt-get install "${APT_OPTS[@]}" firefox
 
 # Keep Firefox at default settings (remove any previously installed custom policy file)
 rm -f /etc/firefox/policies/policies.json
+
+printf '\n[4/4] Configuring locale, user (%s), and VNC startup...\n' "$UBUNTU_USER"
 
 sed -i 's/^#[[:space:]]*en_US.UTF-8/en_US.UTF-8/' /etc/locale.gen 2>/dev/null || true
 locale-gen en_US.UTF-8 >/dev/null 2>&1 || true

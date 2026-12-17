@@ -98,10 +98,14 @@ function test_hardened_vnc_audio_launchers_and_ubuntu_provisioning() {
     assert_contains "$(cat "$pa")" "module-native-protocol-unix"
     assert_not_contains "$(cat "$pa")" "module-native-protocol-tcp"
 
-    # Verify pinned Mozilla GPG key fingerprint, no NOPASSWD, and no Firefox process-limit policy
+    # Verify pinned Mozilla GPG key fingerprint, no NOPASSWD, no Firefox process-limit policy,
+    # live dpkg progress bar, and skipping slow papirus-icon-theme
     assert_contains "$(cat "$PLUGIN_FILE")" "35BAA0B33E9EB396F59CA838C0BA5CE6DC6315A3"
     assert_not_contains "$(cat "$PLUGIN_FILE")" "NOPASSWD: ALL"
     assert_not_contains "$(cat "$PLUGIN_FILE")" "dom.ipc.processCount"
+    assert_contains "$(cat "$PLUGIN_FILE")" "Dpkg::Progress-Fancy=1"
+    assert_contains "$(cat "$PLUGIN_FILE")" "--no-install-recommends"
+    assert_contains "$(cat "$PLUGIN_FILE")" "papirus-icon-theme-"
 
     mbf::termux_ubuntu::setup_ubuntu >/dev/null 2>&1
     assert_called_with "proot-distro" "install ubuntu"
