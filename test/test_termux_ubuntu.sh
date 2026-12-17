@@ -42,10 +42,10 @@ function test_validation_and_preflight() {
     rc=0; mbf::termux_ubuntu::preflight >/dev/null 2>&1 || rc=$?
     assert_eq "0" "$rc" "Non-Termux should pass in dry-run"
 
-    MBF_TERMUX_UBUNTU_DE="openbox"
-    rc=0; mbf::termux_ubuntu::preflight >/dev/null 2>&1 || rc=$?
-    assert_eq "1" "$rc" "Removed openbox DE should fail"
     MBF_TERMUX_UBUNTU_DE="lxqt"
+    rc=0; mbf::termux_ubuntu::preflight >/dev/null 2>&1 || rc=$?
+    assert_eq "1" "$rc" "Removed lxqt DE should fail"
+    MBF_TERMUX_UBUNTU_DE="xfce"
 
     MBF_TERMUX_UBUNTU_GEOMETRY="notageometry"
     rc=0; mbf::termux_ubuntu::preflight >/dev/null 2>&1 || rc=$?
@@ -66,7 +66,8 @@ function test_dryrun_install_no_mutations_and_manual_steps() {
     local out
     out="$(mbf::termux_ubuntu::install 2>&1)"
     assert_contains "$out" "[DRYRUN]"
-    assert_contains "$out" "de=lxqt"
+    assert_contains "$out" "de=xfce"
+    assert_contains "$out" "tango-icon-theme"
     assert_contains "$out" "tigervnc"
     assert_contains "$out" "firefox"
     assert_not_contains "$out" "low-process"
@@ -136,6 +137,7 @@ function test_hardened_vnc_audio_launchers_and_ubuntu_provisioning() {
     assert_contains "$start_code" "-localhost yes"
     assert_contains "$start_code" "-SecurityTypes VncAuth"
     assert_contains "$start_code" "PULSE_SERVER=\"unix:/tmp/pulse-ubuntu.sock\""
+    assert_contains "$start_code" "MOZ_FAKE_NO_SANDBOX=1"
     assert_not_contains "$start_code" "pkill -f"
     assert_not_contains "$stop_code" "pkill -f"
     assert_contains "$stop_code" "termux-ubuntu.pid"
@@ -172,7 +174,7 @@ function test_status_uninstall_and_cli() {
     local st
     st="$(mbf::termux_ubuntu::status)"
     assert_contains "$st" "Distro  : ubuntu (installed)"
-    assert_contains "$st" "Desktop : lxqt"
+    assert_contains "$st" "Desktop : xfce"
     assert_contains "$st" "vnc=127.0.0.1:5901"
     assert_contains "$st" "storage=0"
     assert_contains "$st" "Audio   : configured"
@@ -202,7 +204,7 @@ function test_status_uninstall_and_cli() {
     assert_contains "$(mbf::termux_ubuntu::cli --complete 2 mbf termux_ubuntu "")" "start"
     assert_contains "$(mbf::termux_ubuntu::cli --complete 3 mbf termux_ubuntu install "")" "--geometry"
     export MBF_ENV_TYPE_OVERRIDE="linux"
-    assert_contains "$(mbf::termux_ubuntu::cli install --dry-run --de lxqt --geometry 1920x1080 --bind-storage 2>&1)" "geometry=1920x1080"
+    assert_contains "$(mbf::termux_ubuntu::cli install --dry-run --de lxde --geometry 1920x1080 --bind-storage 2>&1)" "geometry=1920x1080"
 }
 
 run_test_suite "Plugin: termux_ubuntu"

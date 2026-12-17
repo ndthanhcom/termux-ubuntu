@@ -5,14 +5,14 @@
 # ==============================================================================
 # mbf plugin: termux_ubuntu
 # Simple, hardened, idempotent Ubuntu Desktop installer for Termux on Android
-# (CH Play Termux + proot-distro + TigerVNC + PulseAudio UNIX socket + LXQt + Firefox).
+# (CH Play Termux + proot-distro + TigerVNC + PulseAudio UNIX socket + XFCE4/LXDE + Firefox).
 # ==============================================================================
 
 # mbf:state_start
 MBF_REQUIREMENTS="${MBF_REQUIREMENTS:-pkg proot-distro}"
 MBF_TERMUX_UBUNTU_DISTRO="${MBF_TERMUX_UBUNTU_DISTRO:-ubuntu}"
 MBF_TERMUX_UBUNTU_USER="${MBF_TERMUX_UBUNTU_USER:-ubuntu}"
-MBF_TERMUX_UBUNTU_DE="${MBF_TERMUX_UBUNTU_DE:-lxqt}"
+MBF_TERMUX_UBUNTU_DE="${MBF_TERMUX_UBUNTU_DE:-xfce}"
 MBF_TERMUX_UBUNTU_DISPLAY="${MBF_TERMUX_UBUNTU_DISPLAY:-:1}"
 MBF_TERMUX_UBUNTU_GEOMETRY="${MBF_TERMUX_UBUNTU_GEOMETRY:-1280x720}"
 # HARDENING: Keep Android shared storage unmounted by default so Ubuntu apps
@@ -40,8 +40,8 @@ function _mbf_termux_ubuntu_vnc_port() {
 
 function _mbf_termux_ubuntu_validate() {
     case "${MBF_TERMUX_UBUNTU_DE}" in
-        lxqt|xfce) ;;
-        *) mbf::log::error "Unsupported DE '${MBF_TERMUX_UBUNTU_DE}' (expected: lxqt|xfce)"; return 1 ;;
+        xfce|lxde) ;;
+        *) mbf::log::error "Unsupported DE '${MBF_TERMUX_UBUNTU_DE}' (expected: xfce|lxde)"; return 1 ;;
     esac
     # HARDENING: Strict allowlist regexes prevent shell/argument injection when
     # config values are rendered into generated start-ubuntu / stop-ubuntu scripts.
@@ -66,16 +66,24 @@ function _mbf_termux_ubuntu_validate() {
 
 function _mbf_termux_ubuntu_de_pkgs() {
     case "${MBF_TERMUX_UBUNTU_DE}" in
-        lxqt) printf 'lxqt-core openbox qterminal fonts-dejavu-core\n' ;;
-        xfce) printf 'xfce4 xfce4-terminal fonts-dejavu-core\n' ;;
+        xfce) printf 'xfce4 xfce4-terminal tango-icon-theme hicolor-icon-theme fonts-dejavu-core\n' ;;
+        lxde) printf 'lxde-core lxterminal tango-icon-theme hicolor-icon-theme fonts-dejavu-core\n' ;;
         *)    return 1 ;;
     esac
 }
 
 function _mbf_termux_ubuntu_session_cmd() {
     case "${MBF_TERMUX_UBUNTU_DE}" in
-        lxqt) printf 'startlxqt\n' ;;
         xfce) printf 'startxfce4\n' ;;
+        lxde) printf 'startlxde\n' ;;
+        *)    return 1 ;;
+    esac
+}
+
+function _mbf_termux_ubuntu_terminal_cmd() {
+    case "${MBF_TERMUX_UBUNTU_DE}" in
+        xfce) printf 'xfce4-terminal\n' ;;
+        lxde) printf 'lxterminal\n' ;;
         *)    return 1 ;;
     esac
 }
@@ -166,7 +174,7 @@ function mbf::termux_ubuntu::setup_audio() {
     mbf::config::ensure "$dropin" "load-module module-native-protocol-unix socket=${sock_path} auth-anonymous=1"
 }
 
-# Install Ubuntu via proot-distro and provision desktop (LXQt/XFCE), TigerVNC, terminal, Firefox (.deb), and user
+# Install Ubuntu via proot-distro and provision desktop (XFCE/LXDE), TigerVNC, terminal, Firefox (.deb), and user
 function mbf::termux_ubuntu::setup_ubuntu() {
     _mbf_termux_ubuntu_validate || return 1
 
@@ -176,9 +184,10 @@ function mbf::termux_ubuntu::setup_ubuntu() {
         mbf::log::info "proot-distro '${MBF_TERMUX_UBUNTU_DISTRO}' already installed; skipping base install."
     fi
 
-    local de_pkgs session_cmd
+    local de_pkgs session_cmd term_cmd
     de_pkgs="$(_mbf_termux_ubuntu_de_pkgs)" || return 1
     session_cmd="$(_mbf_termux_ubuntu_session_cmd)" || return 1
+    term_cmd="$(_mbf_termux_ubuntu_terminal_cmd)" || return 1
 
     if mbf::is_dryrun "Would provision Ubuntu '${MBF_TERMUX_UBUNTU_DISTRO}' (de=${MBF_TERMUX_UBUNTU_DE}, user=${MBF_TERMUX_UBUNTU_USER}, vnc=${MBF_TERMUX_UBUNTU_DISPLAY}, pkgs='${de_pkgs} tigervnc firefox')"; then
         return 0
@@ -186,12 +195,14 @@ function mbf::termux_ubuntu::setup_ubuntu() {
 
     mbf::log::info "Provisioning Ubuntu desktop (${MBF_TERMUX_UBUNTU_DE}, TigerVNC, terminal, Firefox) for user '${MBF_TERMUX_UBUNTU_USER}'..."
     proot-distro login "$MBF_TERMUX_UBUNTU_DISTRO" --user root --shared-tmp -- bash -s \
-        "$MBF_TERMUX_UBUNTU_USER" "$de_pkgs" "$session_cmd" <<'EOF'
+        "$MBF_TERMUX_UBUNTU_USER" "$MBF_TERMUX_UBUNTU_DE" "$de_pkgs" "$session_cmd" "$term_cmd" <<'EOF'
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 UBUNTU_USER="$1"
-DE_PKGS="$2"
-SESSION_CMD="$3"
+DE_NAME="$2"
+DE_PKGS="$3"
+SESSION_CMD="$4"
+TERM_CMD="$5"
 
 # Use live dpkg progress bar and skip heavy recommended packages (e.g. papirus-icon-theme,
 # which has 100k+ tiny files and takes 10+ minutes to unpack under proot).
@@ -255,11 +266,54 @@ unset SESSION_MANAGER
 unset DBUS_SESSION_BUS_ADDRESS
 export PULSE_SERVER=unix:/tmp/pulse-ubuntu.sock
 export XDG_RUNTIME_DIR=/tmp
+export MOZ_FAKE_NO_SANDBOX=1
 exec dbus-launch --exit-with-session ${SESSION_CMD}
 XEOF
 chmod 755 "${USER_HOME}/.config/tigervnc/xstartup"
+
+# Set Tango as the default lightweight icon theme so panel & desktop icons render cleanly
+if [ "$DE_NAME" = "xfce" ]; then
+    install -d -m 0755 "${USER_HOME}/.config/xfce4/xfconf/xfce-perchannel-xml"
+    cat <<'XML' > "${USER_HOME}/.config/xfce4/xfconf/xfce-perchannel-xml/xsettings.xml"
+<?xml version="1.0" encoding="UTF-8"?>
+<channel name="xsettings" version="1.0">
+  <property name="Net" type="empty">
+    <property name="IconThemeName" type="string" value="Tango"/>
+  </property>
+</channel>
+XML
+elif [ "$DE_NAME" = "lxde" ]; then
+    install -d -m 0755 "${USER_HOME}/.config/lxsession/LXDE"
+    cat <<'CFG' > "${USER_HOME}/.config/lxsession/LXDE/desktop.conf"
+[GTK]
+sNet/IconThemeName=Tango
+CFG
+fi
+
+# Add Firefox and Terminal shortcuts directly on the Desktop
+install -d -m 0755 "${USER_HOME}/Desktop"
+cat <<'DESK' > "${USER_HOME}/Desktop/firefox.desktop"
+[Desktop Entry]
+Type=Application
+Name=Firefox
+Exec=env MOZ_FAKE_NO_SANDBOX=1 firefox %u
+Icon=firefox
+Terminal=false
+Categories=Network;WebBrowser;
+DESK
+cat <<DESK > "${USER_HOME}/Desktop/terminal.desktop"
+[Desktop Entry]
+Type=Application
+Name=Terminal
+Exec=${TERM_CMD}
+Icon=utilities-terminal
+Terminal=false
+Categories=System;TerminalEmulator;
+DESK
+chmod 755 "${USER_HOME}/Desktop/firefox.desktop" "${USER_HOME}/Desktop/terminal.desktop"
+
 if [ "$UBUNTU_USER" != "root" ]; then
-    chown -R "${UBUNTU_USER}:" "${USER_HOME}/.config"
+    chown -R "${UBUNTU_USER}:" "${USER_HOME}/.config" "${USER_HOME}/Desktop"
 fi
 
 apt-get clean >/dev/null 2>&1 || true
@@ -337,6 +391,8 @@ proot-distro login "${MBF_TERMUX_UBUNTU_DISTRO}" --user "${MBF_TERMUX_UBUNTU_USE
     export DISPLAY="\$DISP"
     export PULSE_SERVER="unix:/tmp/pulse-ubuntu.sock"
     export XDG_RUNTIME_DIR="/tmp"
+    # Required for Firefox to run without crashing under proot (no Linux seccomp/user-ns sandbox)
+    export MOZ_FAKE_NO_SANDBOX=1
     unset SESSION_MANAGER DBUS_SESSION_BUS_ADDRESS
     dbus-launch --exit-with-session ${session_cmd}
 ' >"\$LOG_FILE" 2>&1 </dev/null &
@@ -512,7 +568,7 @@ function mbf::termux_ubuntu::cli() {
     case "$sub" in
         ""|--helper|-h|--help)
             printf '  %-43s %s\n' \
-                "mbf termux_ubuntu install [--dry-run] [...]" "Install Ubuntu Desktop + VNC (lxqt|xfce, Firefox)" \
+                "mbf termux_ubuntu install [--dry-run] [...]" "Install Ubuntu Desktop + VNC (xfce|lxde, Firefox)" \
                 "mbf termux_ubuntu start [--dry-run]" "Start Ubuntu VNC server via start-ubuntu" \
                 "mbf termux_ubuntu stop [--dry-run]" "Stop Ubuntu VNC server via stop-ubuntu" \
                 "mbf termux_ubuntu status" "Show installation status" \
