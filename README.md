@@ -36,8 +36,8 @@ curl -fsSL https://raw.githubusercontent.com/ndthanhcom/mbf/master/install.sh | 
 
 ```bash
 # 1. Add the plugin to MBF
-mbf plugin add git@github.com:ndthanhcom/termux-ubuntu.git
-# (or via HTTPS: mbf plugin add github.com/ndthanhcom/termux-ubuntu)
+mbf plugin add github.com/ndthanhcom/termux-ubuntu
+# (or via SSH: mbf plugin add git@github.com:ndthanhcom/termux-ubuntu.git)
 
 # 2. Preview safely with --dry-run, then install (LXQt + qterminal + TigerVNC + Firefox)
 mbf termux_ubuntu install --dry-run
