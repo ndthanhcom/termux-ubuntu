@@ -292,11 +292,12 @@ EOF
 function mbf::termux_ubuntu::install_launchers() {
     _mbf_termux_ubuntu_validate || return 1
 
-    local pfx start_bin stop_bin vnc_port
+    local pfx start_bin stop_bin vnc_port session_cmd
     pfx="$(_mbf_termux_ubuntu_prefix)"
     start_bin="${pfx}/bin/start-ubuntu"
     stop_bin="${pfx}/bin/stop-ubuntu"
     vnc_port="$(_mbf_termux_ubuntu_vnc_port)"
+    session_cmd="$(_mbf_termux_ubuntu_session_cmd)" || return 1
 
     if mbf::is_dryrun "Would install ${start_bin} and ${stop_bin} (distro=${MBF_TERMUX_UBUNTU_DISTRO}, user=${MBF_TERMUX_UBUNTU_USER}, vnc=127.0.0.1:${vnc_port}, geometry=${MBF_TERMUX_UBUNTU_GEOMETRY}, bind_storage=${MBF_TERMUX_UBUNTU_BIND_STORAGE})"; then
         return 0
@@ -309,9 +310,15 @@ function mbf::termux_ubuntu::install_launchers() {
 set -euo pipefail
 
 RUNTIME_TMP="\${TMPDIR:-/tmp}"
+PID_FILE="\${RUNTIME_TMP}/termux-ubuntu.pid"
+LOG_FILE="\${RUNTIME_TMP}/termux-ubuntu.log"
+
+# Stop any previous session cleanly before starting
+"${stop_bin}" >/dev/null 2>&1 || true
 
 # HARDENING: Restrict temp/socket directory permissions to the Termux user.
 chmod 700 "\$RUNTIME_TMP" 2>/dev/null || true
+umask 077
 pulseaudio --start --exit-idle-time=-1 2>/dev/null || true
 
 BIND_ARGS=()
@@ -320,21 +327,53 @@ if [ "${MBF_TERMUX_UBUNTU_BIND_STORAGE}" = "1" ] && [ -d "\${HOME}/storage/share
     BIND_ARGS+=(--bind "\${HOME}/storage/shared:/mnt/android-storage")
 fi
 
-# Prompt to set a VNC password on first launch (never hardcode a default password)
+# 1. Interactive first-time VNC password setup (never hardcode a default password)
 proot-distro login "${MBF_TERMUX_UBUNTU_DISTRO}" --user "${MBF_TERMUX_UBUNTU_USER}" --shared-tmp "\${BIND_ARGS[@]}" -- bash -euo pipefail -c '
     mkdir -p "\${HOME}/.config/tigervnc"
     rm -rf "\${HOME}/.vnc" 2>/dev/null || true
     if [ ! -f "\${HOME}/.config/tigervnc/passwd" ]; then
         printf "[start-ubuntu] First-time setup: please create a VNC password.\n"
-        vncpasswd
+        vncpasswd "\${HOME}/.config/tigervnc/passwd"
     fi
-    vncserver -kill "${MBF_TERMUX_UBUNTU_DISPLAY}" >/dev/null 2>&1 || true
-    # HARDENING: Bind TigerVNC strictly to localhost (127.0.0.1) so it is never exposed to Wi-Fi/LAN.
-    PULSE_SERVER=unix:/tmp/pulse-ubuntu.sock XDG_RUNTIME_DIR=/tmp \
-        vncserver "${MBF_TERMUX_UBUNTU_DISPLAY}" -localhost yes -geometry "${MBF_TERMUX_UBUNTU_GEOMETRY}" -depth 24
 '
 
-printf '[start-ubuntu] Ubuntu Desktop VNC running on 127.0.0.1:%s (display %s)\n' "${vnc_port}" "${MBF_TERMUX_UBUNTU_DISPLAY}"
+# 2. Launch Xtigervnc directly (bypassing TigerVNC Perl vncserver wrapper bugs like
+#    --shm-helper and ~/.vnc migration) and keep proot-distro alive in the background.
+proot-distro login "${MBF_TERMUX_UBUNTU_DISTRO}" --user "${MBF_TERMUX_UBUNTU_USER}" --shared-tmp "\${BIND_ARGS[@]}" -- bash -euo pipefail -c '
+    DISP="${MBF_TERMUX_UBUNTU_DISPLAY}"
+    DISP_IDX="\${DISP#:}"
+    rm -f "/tmp/.X\${DISP_IDX}-lock" "/tmp/.X11-unix/X\${DISP_IDX}" 2>/dev/null || true
+
+    # HARDENING: Bind Xtigervnc strictly to localhost (127.0.0.1) with VncAuth password file.
+    Xtigervnc "\$DISP" \
+        -localhost yes \
+        -geometry "${MBF_TERMUX_UBUNTU_GEOMETRY}" \
+        -depth 24 \
+        -SecurityTypes VncAuth \
+        -rfbauth "\${HOME}/.config/tigervnc/passwd" \
+        -desktop "Ubuntu" &
+    VNC_PID=\$!
+    trap "kill \$VNC_PID 2>/dev/null || true" EXIT INT TERM
+
+    sleep 1
+    export DISPLAY="\$DISP"
+    export PULSE_SERVER="unix:/tmp/pulse-ubuntu.sock"
+    export XDG_RUNTIME_DIR="/tmp"
+    unset SESSION_MANAGER DBUS_SESSION_BUS_ADDRESS
+    dbus-launch --exit-with-session ${session_cmd}
+' >"\$LOG_FILE" 2>&1 </dev/null &
+SESSION_PID=\$!
+printf '%s\n' "\$SESSION_PID" > "\$PID_FILE"
+
+sleep 2
+if ! kill -0 "\$SESSION_PID" 2>/dev/null; then
+    printf '[start-ubuntu] ERROR: Ubuntu VNC session exited unexpectedly. Log (%s):\n' "\$LOG_FILE" >&2
+    cat "\$LOG_FILE" >&2 || true
+    rm -f "\$PID_FILE"
+    exit 1
+fi
+
+printf '[start-ubuntu] Ubuntu Desktop VNC running on 127.0.0.1:%s (display %s, PID %s)\n' "${vnc_port}" "${MBF_TERMUX_UBUNTU_DISPLAY}" "\$SESSION_PID"
 printf '[start-ubuntu] Connect using your VNC Viewer app -> 127.0.0.1:%s\n' "${vnc_port}"
 EOF
 
@@ -343,12 +382,16 @@ EOF
 set -euo pipefail
 
 RUNTIME_TMP="\${TMPDIR:-/tmp}"
+PID_FILE="\${RUNTIME_TMP}/termux-ubuntu.pid"
 DISP_IDX="${MBF_TERMUX_UBUNTU_DISPLAY#:}"
 
-# HARDENING: Stop only the targeted VNC display inside proot-distro instead of broad 'pkill -f'.
-if command -v proot-distro >/dev/null 2>&1; then
-    proot-distro login "${MBF_TERMUX_UBUNTU_DISTRO}" --user "${MBF_TERMUX_UBUNTU_USER}" --shared-tmp -- \
-        vncserver -kill "${MBF_TERMUX_UBUNTU_DISPLAY}" >/dev/null 2>&1 || true
+# HARDENING: Stop only the exact session PID recorded by start-ubuntu instead of broad 'pkill -f'.
+if [ -f "\$PID_FILE" ]; then
+    pid="\$(cat "\$PID_FILE" 2>/dev/null || true)"
+    if [[ "\$pid" =~ ^[0-9]+$ ]]; then
+        kill "\$pid" 2>/dev/null || true
+    fi
+    rm -f "\$PID_FILE"
 fi
 
 command -v pulseaudio >/dev/null 2>&1 && pulseaudio --kill 2>/dev/null || true
@@ -464,7 +507,9 @@ function mbf::termux_ubuntu::uninstall() {
         "${pfx}/bin/start-ubuntu" \
         "${pfx}/bin/stop-ubuntu" \
         "${pfx}/etc/pulse/default.pa.d/termux-ubuntu.pa" \
-        "${pfx}/tmp/pulse-ubuntu.sock" || return 1
+        "${pfx}/tmp/pulse-ubuntu.sock" \
+        "${pfx}/tmp/termux-ubuntu.pid" \
+        "${pfx}/tmp/termux-ubuntu.log" || return 1
 
     if [ "$purge" -eq 1 ]; then
         mbf::is_dryrun "Would remove proot-distro '${MBF_TERMUX_UBUNTU_DISTRO}'" && return 0

@@ -124,13 +124,14 @@ function test_hardened_vnc_audio_launchers_and_ubuntu_provisioning() {
     local start_code stop_code
     start_code="$(grep -v '^[[:space:]]*#' "$start_bin")"
     stop_code="$(grep -v '^[[:space:]]*#' "$stop_bin")"
-    assert_contains "$start_code" "vncserver"
+    assert_contains "$start_code" "Xtigervnc"
     assert_contains "$start_code" ".config/tigervnc/passwd"
     assert_contains "$start_code" "-localhost yes"
-    assert_contains "$start_code" "PULSE_SERVER=unix:/tmp/pulse-ubuntu.sock"
+    assert_contains "$start_code" "-SecurityTypes VncAuth"
+    assert_contains "$start_code" "PULSE_SERVER=\"unix:/tmp/pulse-ubuntu.sock\""
     assert_not_contains "$start_code" "pkill -f"
     assert_not_contains "$stop_code" "pkill -f"
-    assert_contains "$stop_code" "vncserver -kill"
+    assert_contains "$stop_code" "termux-ubuntu.pid"
     bash -n "$start_bin"
     bash -n "$stop_bin"
 
