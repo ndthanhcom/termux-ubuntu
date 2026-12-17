@@ -203,7 +203,7 @@ apt-get update
 printf '\n[2/4] Installing desktop (%s) & TigerVNC (skipping heavy icon packs)...\n' "$DE_PKGS"
 # shellcheck disable=SC2086
 apt-get install "${APT_OPTS[@]}" sudo locales dbus-x11 pulseaudio-utils wget gpg ca-certificates \
-    tigervnc-standalone-server tigervnc-common $DE_PKGS papirus-icon-theme-
+    tigervnc-standalone-server tigervnc-common tigervnc-tools $DE_PKGS papirus-icon-theme-
 
 printf '\n[3/4] Installing native Firefox (.deb) from Mozilla APT repo...\n'
 install -d -m 0755 /etc/apt/keyrings

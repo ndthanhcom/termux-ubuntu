@@ -105,6 +105,7 @@ function test_hardened_vnc_audio_launchers_and_ubuntu_provisioning() {
     assert_not_contains "$(cat "$PLUGIN_FILE")" "dom.ipc.processCount"
     assert_contains "$(cat "$PLUGIN_FILE")" "Dpkg::Progress-Fancy=1"
     assert_contains "$(cat "$PLUGIN_FILE")" "--no-install-recommends"
+    assert_contains "$(cat "$PLUGIN_FILE")" "tigervnc-tools"
     assert_contains "$(cat "$PLUGIN_FILE")" "papirus-icon-theme-"
 
     mbf::termux_ubuntu::setup_ubuntu >/dev/null 2>&1
