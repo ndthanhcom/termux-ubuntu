@@ -33,7 +33,8 @@ curl -fsSL https://raw.githubusercontent.com/ndthanhcom/mbf/master/install.sh | 
 
 ```bash
 # 1. Add the plugin to MBF
-mbf plugin add github.com/<owner>/mbf-plugin-termux-ubuntu   # or: mbf plugin add ./termux-ubuntu
+mbf plugin add git@github.com:ndthanhcom/termux-ubuntu.git
+# (or via HTTPS: mbf plugin add github.com/ndthanhcom/termux-ubuntu)
 
 # 2. Preview safely with --dry-run, then install (Openbox + tint2 + lxterminal + low-process Firefox)
 mbf termux_ubuntu install --dry-run
