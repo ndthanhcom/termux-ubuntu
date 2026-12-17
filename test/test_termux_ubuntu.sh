@@ -105,11 +105,15 @@ function test_hardened_vnc_audio_launchers_and_ubuntu_provisioning() {
     assert_called_with "proot-distro" "install ubuntu"
     assert_called_with "proot-distro" "login ubuntu --user root --shared-tmp"
 
-    # Idempotency via `proot-distro list` fallback (fixes status/install showing missing)
+    # Idempotency via `proot-distro list` table format (`| Ubuntu | ubuntu | * |`)
     : > "$MBF_MOCK_LOG"
-    mock_cmd "proot-distro" 0 "  * Ubuntu (24.04)  < ubuntu >  [installed]"
+    mock_cmd "proot-distro" 0 "| Ubuntu | ubuntu | * |"
     mbf::termux_ubuntu::setup_ubuntu >/dev/null 2>&1
     assert_not_called_with "proot-distro" "install ubuntu"
+
+    # Also verify newer `containers/<distro>/rootfs` layout & XDG `~/.config/tigervnc`
+    assert_contains "$(cat "$PLUGIN_FILE")" ".config/tigervnc/xstartup"
+    assert_contains "$(cat "$PLUGIN_FILE")" "containers/\${MBF_TERMUX_UBUNTU_DISTRO}/rootfs"
 
     # Hardened VNC start-ubuntu & stop-ubuntu: localhost-only VNC, UNIX audio socket, no pkill -f
     mbf::termux_ubuntu::install_launchers >/dev/null 2>&1
@@ -121,6 +125,7 @@ function test_hardened_vnc_audio_launchers_and_ubuntu_provisioning() {
     start_code="$(grep -v '^[[:space:]]*#' "$start_bin")"
     stop_code="$(grep -v '^[[:space:]]*#' "$stop_bin")"
     assert_contains "$start_code" "vncserver"
+    assert_contains "$start_code" ".config/tigervnc/passwd"
     assert_contains "$start_code" "-localhost yes"
     assert_contains "$start_code" "PULSE_SERVER=unix:/tmp/pulse-ubuntu.sock"
     assert_not_contains "$start_code" "pkill -f"

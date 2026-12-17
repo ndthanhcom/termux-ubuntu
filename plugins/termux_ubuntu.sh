@@ -90,13 +90,34 @@ function _mbf_termux_ubuntu_android_sdk() {
 }
 
 function _mbf_termux_ubuntu_rootfs_installed() {
-    local rootfs
-    rootfs="$(_mbf_termux_ubuntu_prefix)/var/lib/proot-distro/installed-rootfs/${MBF_TERMUX_UBUNTU_DISTRO}"
-    if [ -d "$rootfs" ] && [ -n "$(ls -A "$rootfs" 2>/dev/null || true)" ]; then
-        return 0
-    fi
+    local pfx dir
+    pfx="$(_mbf_termux_ubuntu_prefix)"
+    # Check both legacy (`installed-rootfs/<distro>`) and newer (`containers/<distro>/rootfs`) proot-distro layouts
+    for dir in \
+        "${pfx}/var/lib/proot-distro/installed-rootfs/${MBF_TERMUX_UBUNTU_DISTRO}" \
+        "${pfx}/var/lib/proot-distro/containers/${MBF_TERMUX_UBUNTU_DISTRO}/rootfs"; do
+        if [ -d "$dir" ] && [ -n "$(ls -A "$dir" 2>/dev/null || true)" ]; then
+            return 0
+        fi
+    done
+    # Fallback: query `proot-distro list` (supports table `| ubuntu | * |`, inline `[installed]`, and multi-line formats)
     if command -v proot-distro >/dev/null 2>&1; then
-        proot-distro list 2>/dev/null | grep -Eiq "(^|[[:space:]])${MBF_TERMUX_UBUNTU_DISTRO}([[:space:]]|$).*installed" && return 0
+        local list_out
+        list_out="$(proot-distro list 2>/dev/null | sed -E 's/\x1B\[[0-9;]*[mK]//g' || true)"
+        if printf '%s\n' "$list_out" | MBF_D="$MBF_TERMUX_UBUNTU_DISTRO" awk '
+            BEGIN { d = ENVIRON["MBF_D"]; found = 0; in_d = 0 }
+            # Table row: | Ubuntu | ubuntu | * |  or  | ubuntu | yes |
+            $0 ~ "\\|[[:space:]]*" d "[[:space:]]*\\|[[:space:]]*(\\*|yes|installed)" { found = 1; exit }
+            # Inline: < ubuntu > [installed]
+            tolower($0) ~ "(^|[^a-z0-9._-])" tolower(d) "([^a-z0-9._-]|$).*installed" { found = 1; exit }
+            # Multi-line: Alias: ubuntu \n Installed: yes
+            $0 ~ "Alias:[[:space:]]*" d "([[:space:]]|$)" { in_d = 1; next }
+            in_d && tolower($0) ~ "installed:[[:space:]]*(yes|true|\\*)" { found = 1; exit }
+            in_d && $0 ~ "^[[:space:]]*\\*" { in_d = 0 }
+            END { exit(found ? 0 : 1) }
+        '; then
+            return 0
+        fi
     fi
     return 1
 }
@@ -247,9 +268,10 @@ if [ "$UBUNTU_USER" != "root" ]; then
     USER_HOME="/home/${UBUNTU_USER}"
 fi
 
-# Configure TigerVNC xstartup to launch the chosen desktop session
-install -d -m 0700 "${USER_HOME}/.vnc"
-cat <<XEOF > "${USER_HOME}/.vnc/xstartup"
+# Configure TigerVNC in XDG ~/.config/tigervnc (avoids Ubuntu 24.04 ~/.vnc migration errors in proot)
+rm -rf "${USER_HOME}/.vnc"
+install -d -m 0700 "${USER_HOME}/.config" "${USER_HOME}/.config/tigervnc"
+cat <<XEOF > "${USER_HOME}/.config/tigervnc/xstartup"
 #!/bin/sh
 unset SESSION_MANAGER
 unset DBUS_SESSION_BUS_ADDRESS
@@ -257,9 +279,9 @@ export PULSE_SERVER=unix:/tmp/pulse-ubuntu.sock
 export XDG_RUNTIME_DIR=/tmp
 exec dbus-launch --exit-with-session ${SESSION_CMD}
 XEOF
-chmod 755 "${USER_HOME}/.vnc/xstartup"
+chmod 755 "${USER_HOME}/.config/tigervnc/xstartup"
 if [ "$UBUNTU_USER" != "root" ]; then
-    chown -R "${UBUNTU_USER}:" "${USER_HOME}/.vnc"
+    chown -R "${UBUNTU_USER}:" "${USER_HOME}/.config"
 fi
 
 apt-get clean >/dev/null 2>&1 || true
@@ -300,7 +322,9 @@ fi
 
 # Prompt to set a VNC password on first launch (never hardcode a default password)
 proot-distro login "${MBF_TERMUX_UBUNTU_DISTRO}" --user "${MBF_TERMUX_UBUNTU_USER}" --shared-tmp "\${BIND_ARGS[@]}" -- bash -euo pipefail -c '
-    if [ ! -f "\${HOME}/.vnc/passwd" ]; then
+    mkdir -p "\${HOME}/.config/tigervnc"
+    rm -rf "\${HOME}/.vnc" 2>/dev/null || true
+    if [ ! -f "\${HOME}/.config/tigervnc/passwd" ]; then
         printf "[start-ubuntu] First-time setup: please create a VNC password.\n"
         vncpasswd
     fi
