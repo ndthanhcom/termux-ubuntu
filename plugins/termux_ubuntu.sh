@@ -5,14 +5,14 @@
 # ==============================================================================
 # mbf plugin: termux_ubuntu
 # Simple, hardened, idempotent Ubuntu Desktop installer for Termux on Android
-# (CH Play Termux + proot-distro + TigerVNC + PulseAudio UNIX socket + Openbox + Firefox).
+# (CH Play Termux + proot-distro + TigerVNC + PulseAudio UNIX socket + LXQt + Firefox).
 # ==============================================================================
 
 # mbf:state_start
 MBF_REQUIREMENTS="${MBF_REQUIREMENTS:-pkg proot-distro}"
 MBF_TERMUX_UBUNTU_DISTRO="${MBF_TERMUX_UBUNTU_DISTRO:-ubuntu}"
 MBF_TERMUX_UBUNTU_USER="${MBF_TERMUX_UBUNTU_USER:-ubuntu}"
-MBF_TERMUX_UBUNTU_DE="${MBF_TERMUX_UBUNTU_DE:-openbox}"
+MBF_TERMUX_UBUNTU_DE="${MBF_TERMUX_UBUNTU_DE:-lxqt}"
 MBF_TERMUX_UBUNTU_DISPLAY="${MBF_TERMUX_UBUNTU_DISPLAY:-:1}"
 MBF_TERMUX_UBUNTU_GEOMETRY="${MBF_TERMUX_UBUNTU_GEOMETRY:-1280x720}"
 # HARDENING: Keep Android shared storage unmounted by default so Ubuntu apps
@@ -40,8 +40,8 @@ function _mbf_termux_ubuntu_vnc_port() {
 
 function _mbf_termux_ubuntu_validate() {
     case "${MBF_TERMUX_UBUNTU_DE}" in
-        openbox|lxqt|xfce) ;;
-        *) mbf::log::error "Unsupported DE '${MBF_TERMUX_UBUNTU_DE}' (expected: openbox|lxqt|xfce)"; return 1 ;;
+        lxqt|xfce) ;;
+        *) mbf::log::error "Unsupported DE '${MBF_TERMUX_UBUNTU_DE}' (expected: lxqt|xfce)"; return 1 ;;
     esac
     # HARDENING: Strict allowlist regexes prevent shell/argument injection when
     # config values are rendered into generated start-ubuntu / stop-ubuntu scripts.
@@ -66,19 +66,17 @@ function _mbf_termux_ubuntu_validate() {
 
 function _mbf_termux_ubuntu_de_pkgs() {
     case "${MBF_TERMUX_UBUNTU_DE}" in
-        openbox) printf 'openbox tint2 lxterminal\n' ;;
-        lxqt)    printf 'lxqt-core openbox qterminal\n' ;;
-        xfce)    printf 'xfce4 xfce4-goodies xfce4-terminal\n' ;;
-        *)       return 1 ;;
+        lxqt) printf 'lxqt-core openbox qterminal\n' ;;
+        xfce) printf 'xfce4 xfce4-goodies xfce4-terminal\n' ;;
+        *)    return 1 ;;
     esac
 }
 
 function _mbf_termux_ubuntu_session_cmd() {
     case "${MBF_TERMUX_UBUNTU_DE}" in
-        openbox) printf 'openbox-session\n' ;;
-        lxqt)    printf 'startlxqt\n' ;;
-        xfce)    printf 'startxfce4\n' ;;
-        *)       return 1 ;;
+        lxqt) printf 'startlxqt\n' ;;
+        xfce) printf 'startxfce4\n' ;;
+        *)    return 1 ;;
     esac
 }
 
@@ -168,7 +166,7 @@ function mbf::termux_ubuntu::setup_audio() {
     mbf::config::ensure "$dropin" "load-module module-native-protocol-unix socket=${sock_path} auth-anonymous=1"
 }
 
-# Install Ubuntu via proot-distro and provision lightweight DE, TigerVNC, terminal, low-process Firefox (.deb), and user
+# Install Ubuntu via proot-distro and provision desktop (LXQt/XFCE), TigerVNC, terminal, Firefox (.deb), and user
 function mbf::termux_ubuntu::setup_ubuntu() {
     _mbf_termux_ubuntu_validate || return 1
 
@@ -182,19 +180,18 @@ function mbf::termux_ubuntu::setup_ubuntu() {
     de_pkgs="$(_mbf_termux_ubuntu_de_pkgs)" || return 1
     session_cmd="$(_mbf_termux_ubuntu_session_cmd)" || return 1
 
-    if mbf::is_dryrun "Would provision Ubuntu '${MBF_TERMUX_UBUNTU_DISTRO}' (de=${MBF_TERMUX_UBUNTU_DE}, user=${MBF_TERMUX_UBUNTU_USER}, vnc=${MBF_TERMUX_UBUNTU_DISPLAY}, pkgs='${de_pkgs} tigervnc firefox [low-process]')"; then
+    if mbf::is_dryrun "Would provision Ubuntu '${MBF_TERMUX_UBUNTU_DISTRO}' (de=${MBF_TERMUX_UBUNTU_DE}, user=${MBF_TERMUX_UBUNTU_USER}, vnc=${MBF_TERMUX_UBUNTU_DISPLAY}, pkgs='${de_pkgs} tigervnc firefox')"; then
         return 0
     fi
 
     mbf::log::info "Provisioning Ubuntu desktop (${MBF_TERMUX_UBUNTU_DE}, TigerVNC, terminal, Firefox) for user '${MBF_TERMUX_UBUNTU_USER}'..."
     proot-distro login "$MBF_TERMUX_UBUNTU_DISTRO" --user root --shared-tmp -- bash -s \
-        "$MBF_TERMUX_UBUNTU_USER" "$MBF_TERMUX_UBUNTU_DE" "$de_pkgs" "$session_cmd" <<'EOF'
+        "$MBF_TERMUX_UBUNTU_USER" "$de_pkgs" "$session_cmd" <<'EOF'
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 UBUNTU_USER="$1"
-DE_NAME="$2"
-DE_PKGS="$3"
-SESSION_CMD="$4"
+DE_PKGS="$2"
+SESSION_CMD="$3"
 
 apt-get update -qq
 # shellcheck disable=SC2086
@@ -225,36 +222,8 @@ printf 'Package: *\nPin: origin packages.mozilla.org\nPin-Priority: 1000\n' \
 apt-get update -qq
 apt-get install -y -qq firefox
 
-# Configure Firefox low-process defaults to help stay under Android's 32-process limit
-install -d -m 0755 /etc/firefox/policies
-cat <<'JSON' > /etc/firefox/policies/policies.json
-{
-  "policies": {
-    "Preferences": {
-      "dom.ipc.processCount": { "Value": 1, "Status": "default" },
-      "dom.ipc.processCount.webIsolated": { "Value": 1, "Status": "default" },
-      "fission.autostart": { "Value": false, "Status": "default" }
-    }
-  }
-}
-JSON
-
-# For Openbox, autostart tint2 panel and provide a clean right-click menu with Terminal & Firefox
-if [ "$DE_NAME" = "openbox" ]; then
-    install -d -m 0755 /etc/xdg/openbox
-    grep -Fq "tint2" /etc/xdg/openbox/autostart 2>/dev/null || printf 'tint2 &\n' >> /etc/xdg/openbox/autostart
-    cat <<'XML' > /etc/xdg/openbox/menu.xml
-<?xml version="1.0" encoding="UTF-8"?>
-<openbox_menu xmlns="http://openbox.org/3.4/menu">
-  <menu id="root-menu" label="Ubuntu">
-    <item label="Terminal"><action name="Execute"><command>lxterminal</command></action></item>
-    <item label="Firefox"><action name="Execute"><command>firefox</command></action></item>
-    <separator />
-    <item label="Exit"><action name="Exit"><prompt>yes</prompt></action></item>
-  </menu>
-</openbox_menu>
-XML
-fi
+# Keep Firefox at default settings (remove any previously installed custom policy file)
+rm -f /etc/firefox/policies/policies.json
 
 sed -i 's/^#[[:space:]]*en_US.UTF-8/en_US.UTF-8/' /etc/locale.gen 2>/dev/null || true
 locale-gen en_US.UTF-8 >/dev/null 2>&1 || true
@@ -450,7 +419,6 @@ function mbf::termux_ubuntu::manual_steps() {
         printf '   - Run `termux-setup-storage` in Termux to mount phone storage at /mnt/android-storage.\n'
     fi
     printf '5. Troubleshooting — Android 12+ Phantom Process Killer (Optional — only if you see [signal 9] crashes):\n'
-    printf '   - Openbox + low-process Firefox are configured by default to minimize child processes.\n'
     if [ -n "$sdk" ] && [ "$sdk" -ge 34 ]; then
         printf '   - Android 14+ (API %s): Settings -> Developer options -> Disable child process restrictions\n' "$sdk"
     elif [ -n "$sdk" ] && [ "$sdk" -ge 31 ]; then
@@ -529,7 +497,7 @@ function mbf::termux_ubuntu::cli() {
     case "$sub" in
         ""|--helper|-h|--help)
             printf '  %-43s %s\n' \
-                "mbf termux_ubuntu install [--dry-run] [...]" "Install Ubuntu Desktop + VNC (openbox|lxqt|xfce, Firefox)" \
+                "mbf termux_ubuntu install [--dry-run] [...]" "Install Ubuntu Desktop + VNC (lxqt|xfce, Firefox)" \
                 "mbf termux_ubuntu start [--dry-run]" "Start Ubuntu VNC server via start-ubuntu" \
                 "mbf termux_ubuntu stop [--dry-run]" "Stop Ubuntu VNC server via stop-ubuntu" \
                 "mbf termux_ubuntu status" "Show installation status" \

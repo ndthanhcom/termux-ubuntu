@@ -1,6 +1,6 @@
 # mbf-plugin-termux-ubuntu
 
-> Simple, hardened, idempotent **Ubuntu Desktop** installer plugin for **Termux on Android** (**100% Google Play Store / CH Play compatible** — no F-Droid or sideloaded APKs required), powered by **MBF (Micro Bash Framework)** (`proot-distro` + **TigerVNC** + private PulseAudio UNIX socket + lightweight **Openbox** desktop + terminal + low-process **Firefox**).
+> Simple, hardened, idempotent **Ubuntu Desktop** installer plugin for **Termux on Android** (**100% Google Play Store / CH Play compatible** — no F-Droid or sideloaded APKs required), powered by **MBF (Micro Bash Framework)** (`proot-distro` + **TigerVNC** + private PulseAudio UNIX socket + **LXQt** desktop + terminal + **Firefox**).
 
 <!-- mbf:manifest:start -->
 | Field | Value | Requirement |
@@ -39,7 +39,7 @@ curl -fsSL https://raw.githubusercontent.com/ndthanhcom/mbf/master/install.sh | 
 mbf plugin add git@github.com:ndthanhcom/termux-ubuntu.git
 # (or via HTTPS: mbf plugin add github.com/ndthanhcom/termux-ubuntu)
 
-# 2. Preview safely with --dry-run, then install (Openbox + tint2 + lxterminal + TigerVNC + low-process Firefox)
+# 2. Preview safely with --dry-run, then install (LXQt + qterminal + TigerVNC + Firefox)
 mbf termux_ubuntu install --dry-run
 mbf termux_ubuntu install
 
@@ -53,7 +53,7 @@ mbf termux_ubuntu stop
 ## Commands & Options
 
 ```bash
-mbf termux_ubuntu install [--dry-run] [--de openbox|lxqt|xfce] [--user ubuntu] [--display :1] [--geometry 1280x720] [--bind-storage]
+mbf termux_ubuntu install [--dry-run] [--de lxqt|xfce] [--user ubuntu] [--display :1] [--geometry 1280x720] [--bind-storage]
 mbf termux_ubuntu start [--dry-run]
 mbf termux_ubuntu stop [--dry-run]
 mbf termux_ubuntu status
@@ -67,7 +67,7 @@ mbf termux_ubuntu uninstall [--purge] [--dry-run] [--yes]
 
 | Option / Env Var | Default | Description |
 | :--- | :--- | :--- |
-| `--de` / `MBF_TERMUX_UBUNTU_DE` | `openbox` | Desktop + terminal (`openbox`+`tint2`+`lxterminal`, `lxqt`+`qterminal`, `xfce`+`xfce4-terminal`) |
+| `--de` / `MBF_TERMUX_UBUNTU_DE` | `lxqt` | Desktop + terminal (`lxqt`+`qterminal`, `xfce`+`xfce4-terminal`) |
 | `--user` / `MBF_TERMUX_UBUNTU_USER` | `ubuntu` | Non-root Ubuntu user (or `root`) |
 | `--display` / `MBF_TERMUX_UBUNTU_DISPLAY` | `:1` | VNC display number (`:1` → port `5901`) |
 | `--geometry` / `MBF_TERMUX_UBUNTU_GEOMETRY` | `1280x720` | VNC desktop resolution |

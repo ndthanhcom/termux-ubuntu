@@ -42,10 +42,10 @@ function test_validation_and_preflight() {
     rc=0; mbf::termux_ubuntu::preflight >/dev/null 2>&1 || rc=$?
     assert_eq "0" "$rc" "Non-Termux should pass in dry-run"
 
-    MBF_TERMUX_UBUNTU_DE="invalid"
-    rc=0; mbf::termux_ubuntu::preflight >/dev/null 2>&1 || rc=$?
-    assert_eq "1" "$rc" "Invalid DE should fail"
     MBF_TERMUX_UBUNTU_DE="openbox"
+    rc=0; mbf::termux_ubuntu::preflight >/dev/null 2>&1 || rc=$?
+    assert_eq "1" "$rc" "Removed openbox DE should fail"
+    MBF_TERMUX_UBUNTU_DE="lxqt"
 
     MBF_TERMUX_UBUNTU_GEOMETRY="notageometry"
     rc=0; mbf::termux_ubuntu::preflight >/dev/null 2>&1 || rc=$?
@@ -66,9 +66,10 @@ function test_dryrun_install_no_mutations_and_manual_steps() {
     local out
     out="$(mbf::termux_ubuntu::install 2>&1)"
     assert_contains "$out" "[DRYRUN]"
-    assert_contains "$out" "de=openbox"
+    assert_contains "$out" "de=lxqt"
     assert_contains "$out" "tigervnc"
-    assert_contains "$out" "firefox [low-process]"
+    assert_contains "$out" "firefox"
+    assert_not_contains "$out" "low-process"
     assert_contains "$out" "vnc=127.0.0.1:5901"
     assert_contains "$out" "bind_storage=0"
     assert_contains "$out" "Google Play Store (CH Play)"
@@ -97,9 +98,10 @@ function test_hardened_vnc_audio_launchers_and_ubuntu_provisioning() {
     assert_contains "$(cat "$pa")" "module-native-protocol-unix"
     assert_not_contains "$(cat "$pa")" "module-native-protocol-tcp"
 
-    # Verify pinned Mozilla GPG key fingerprint & no NOPASSWD in plugin source
+    # Verify pinned Mozilla GPG key fingerprint, no NOPASSWD, and no Firefox process-limit policy
     assert_contains "$(cat "$PLUGIN_FILE")" "35BAA0B33E9EB396F59CA838C0BA5CE6DC6315A3"
     assert_not_contains "$(cat "$PLUGIN_FILE")" "NOPASSWD: ALL"
+    assert_not_contains "$(cat "$PLUGIN_FILE")" "dom.ipc.processCount"
 
     mbf::termux_ubuntu::setup_ubuntu >/dev/null 2>&1
     assert_called_with "proot-distro" "install ubuntu"
@@ -165,7 +167,7 @@ function test_status_uninstall_and_cli() {
     local st
     st="$(mbf::termux_ubuntu::status)"
     assert_contains "$st" "Distro  : ubuntu (installed)"
-    assert_contains "$st" "Desktop : openbox"
+    assert_contains "$st" "Desktop : lxqt"
     assert_contains "$st" "vnc=127.0.0.1:5901"
     assert_contains "$st" "storage=0"
     assert_contains "$st" "Audio   : configured"
