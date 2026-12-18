@@ -189,11 +189,11 @@ function mbf::termux_ubuntu::setup_ubuntu() {
     session_cmd="$(_mbf_termux_ubuntu_session_cmd)" || return 1
     term_cmd="$(_mbf_termux_ubuntu_terminal_cmd)" || return 1
 
-    if mbf::is_dryrun "Would provision Ubuntu '${MBF_TERMUX_UBUNTU_DISTRO}' (de=${MBF_TERMUX_UBUNTU_DE}, user=${MBF_TERMUX_UBUNTU_USER}, vnc=${MBF_TERMUX_UBUNTU_DISPLAY}, pkgs='${de_pkgs} tigervnc firefox')"; then
+    if mbf::is_dryrun "Would provision Ubuntu '${MBF_TERMUX_UBUNTU_DISTRO}' (de=${MBF_TERMUX_UBUNTU_DE}, user=${MBF_TERMUX_UBUNTU_USER}, vnc=${MBF_TERMUX_UBUNTU_DISPLAY}, pkgs='${de_pkgs} tigervnc firefox-esr')"; then
         return 0
     fi
 
-    mbf::log::info "Provisioning Ubuntu desktop (${MBF_TERMUX_UBUNTU_DE}, TigerVNC, terminal, Firefox) for user '${MBF_TERMUX_UBUNTU_USER}'..."
+    mbf::log::info "Provisioning Ubuntu desktop (${MBF_TERMUX_UBUNTU_DE}, TigerVNC, terminal, Firefox ESR) for user '${MBF_TERMUX_UBUNTU_USER}'..."
     proot-distro login "$MBF_TERMUX_UBUNTU_DISTRO" --user root --shared-tmp -- bash -s \
         "$MBF_TERMUX_UBUNTU_USER" "$MBF_TERMUX_UBUNTU_DE" "$de_pkgs" "$session_cmd" "$term_cmd" <<'EOF'
 set -euo pipefail
@@ -216,7 +216,7 @@ printf '\n[2/4] Installing desktop (%s) & TigerVNC (skipping heavy icon packs)..
 apt-get install "${APT_OPTS[@]}" sudo locales dbus-x11 pulseaudio-utils wget gpg ca-certificates \
     tigervnc-standalone-server tigervnc-common tigervnc-tools $DE_PKGS papirus-icon-theme-
 
-printf '\n[3/4] Installing native Firefox (.deb) from Mozilla APT repo...\n'
+printf '\n[3/4] Installing native Firefox ESR (.deb) from Mozilla APT repo...\n'
 install -d -m 0755 /etc/apt/keyrings
 if [ ! -f /etc/apt/keyrings/packages.mozilla.org.asc ]; then
     # HARDENING: Pin and verify Mozilla's official APT GPG key fingerprint before trusting it.
@@ -238,9 +238,10 @@ printf 'deb [signed-by=/etc/apt/keyrings/packages.mozilla.org.asc] https://packa
 printf 'Package: *\nPin: origin packages.mozilla.org\nPin-Priority: 1000\n' \
     > /etc/apt/preferences.d/mozilla
 apt-get update
-apt-get install "${APT_OPTS[@]}" firefox
+apt-get purge -y firefox >/dev/null 2>&1 || true
+apt-get install "${APT_OPTS[@]}" firefox-esr
 
-# Keep Firefox at default settings (remove any previously installed custom policy file)
+# Keep Firefox ESR at default settings (remove any previously installed custom policy file)
 rm -f /etc/firefox/policies/policies.json
 
 printf '\n[4/4] Configuring locale, user (%s), and VNC startup...\n' "$UBUNTU_USER"
@@ -266,6 +267,7 @@ unset SESSION_MANAGER
 unset DBUS_SESSION_BUS_ADDRESS
 export PULSE_SERVER=unix:/tmp/pulse-ubuntu.sock
 export XDG_RUNTIME_DIR=/tmp
+export MOZ_DISABLE_CONTENT_SANDBOX=1
 export MOZ_FAKE_NO_SANDBOX=1
 exec dbus-launch --exit-with-session ${SESSION_CMD}
 XEOF
@@ -290,14 +292,14 @@ sNet/IconThemeName=Tango
 CFG
 fi
 
-# Add Firefox and Terminal shortcuts directly on the Desktop
+# Add Firefox ESR and Terminal shortcuts directly on the Desktop
 install -d -m 0755 "${USER_HOME}/Desktop"
 cat <<'DESK' > "${USER_HOME}/Desktop/firefox.desktop"
 [Desktop Entry]
 Type=Application
-Name=Firefox
-Exec=env MOZ_FAKE_NO_SANDBOX=1 firefox %u
-Icon=firefox
+Name=Firefox ESR
+Exec=env MOZ_DISABLE_CONTENT_SANDBOX=1 MOZ_FAKE_NO_SANDBOX=1 firefox-esr %u
+Icon=firefox-esr
 Terminal=false
 Categories=Network;WebBrowser;
 DESK
@@ -391,7 +393,8 @@ proot-distro login "${MBF_TERMUX_UBUNTU_DISTRO}" --user "${MBF_TERMUX_UBUNTU_USE
     export DISPLAY="\$DISP"
     export PULSE_SERVER="unix:/tmp/pulse-ubuntu.sock"
     export XDG_RUNTIME_DIR="/tmp"
-    # Required for Firefox to run without crashing under proot (no Linux seccomp/user-ns sandbox)
+    # Required for Firefox ESR to run without tab crashes under proot (no Linux seccomp/user-ns sandbox)
+    export MOZ_DISABLE_CONTENT_SANDBOX=1
     export MOZ_FAKE_NO_SANDBOX=1
     unset SESSION_MANAGER DBUS_SESSION_BUS_ADDRESS
     dbus-launch --exit-with-session ${session_cmd}
@@ -470,31 +473,38 @@ function mbf::termux_ubuntu::manual_steps() {
     printf '\n=== Manual Actions on Android (100%% CH Play Compatible) ===\n'
     printf '1. Required Apps from Google Play Store (CH Play):\n'
     printf '   - Termux (if `pkg update` fails on a fresh install, run `termux-change-repo` once).\n'
-    printf '   - Any VNC Viewer app (e.g., RealVNC Viewer, AVNC, or bVNC).\n'
-    printf '2. Connect to Your Ubuntu Desktop:\n'
+    printf '   - AVNC (preferred VNC Viewer app — or RealVNC Viewer / bVNC).\n'
+    printf '2. Required (Android 12+) — Disable Child Process Restrictions (Phantom Process Killer):\n'
+    if [ -n "$sdk" ] && [ "$sdk" -ge 34 ]; then
+        printf '   - Android 14+ (API %s):\n' "$sdk"
+        printf '     Settings -> About phone/tablet -> Tap "Build number" 7 times (Developer options)\n'
+        printf '     Settings -> System -> Developer options -> Enable "Disable child process restrictions"\n'
+        printf '     Note: Keep Developer options ON (turning it OFF resets this setting); keep USB/Wireless debugging OFF.\n'
+    elif [ -n "$sdk" ] && [ "$sdk" -ge 31 ]; then
+        printf '   - Android 12-13 (API %s) via ADB from PC:\n' "$sdk"
+        printf '     adb shell "/system/bin/device_config set_sync_disabled_for_tests persistent"\n'
+        printf '     adb shell "/system/bin/device_config put activity_manager max_phantom_processes 2147483647"\n'
+        printf '     adb shell settings put global settings_enable_monitor_phantom_procs false\n'
+    else
+        printf '   - Android 14+: Settings -> System -> Developer options -> Enable "Disable child process restrictions"\n'
+        printf '     Note: Keep Developer options ON (turning it OFF resets this setting); keep USB/Wireless debugging OFF.\n'
+        printf '   - Android 12-13 (ADB): adb shell "/system/bin/device_config put activity_manager max_phantom_processes 2147483647"\n'
+    fi
+    printf '3. Connect to Your Ubuntu Desktop:\n'
     printf '   - Start VNC: mbf termux_ubuntu start  (sets your VNC password on first run)\n'
     printf '   - Open your VNC Viewer app and connect to: 127.0.0.1:%s\n' "$vnc_port"
     printf '   - Stop VNC : mbf termux_ubuntu stop\n'
     if [ "$MBF_TERMUX_UBUNTU_USER" != "root" ]; then
-        printf '3. Ubuntu Admin Tasks (Optional):\n'
+        printf '4. Ubuntu Admin Tasks (Optional):\n'
         printf '   - For root maintenance, run: proot-distro login %s\n' "$MBF_TERMUX_UBUNTU_DISTRO"
         printf '   - Or set a password for sudo: proot-distro login %s -- passwd %s\n' "$MBF_TERMUX_UBUNTU_DISTRO" "$MBF_TERMUX_UBUNTU_USER"
     fi
     if [ "$MBF_TERMUX_UBUNTU_BIND_STORAGE" == "1" ] && [ ! -d "${HOME:-/tmp}/storage/shared" ]; then
-        printf '4. Shared Storage (Requested via --bind-storage):\n'
+        printf '5. Shared Storage (Requested via --bind-storage):\n'
         printf '   - Run `termux-setup-storage` in Termux to mount phone storage at /mnt/android-storage.\n'
     fi
-    printf '5. Troubleshooting — Android 12+ Phantom Process Killer (Optional — only if you see [signal 9] crashes):\n'
-    if [ -n "$sdk" ] && [ "$sdk" -ge 34 ]; then
-        printf '   - Android 14+ (API %s): Settings -> Developer options -> Disable child process restrictions\n' "$sdk"
-    elif [ -n "$sdk" ] && [ "$sdk" -ge 31 ]; then
-        printf '   - Android 12-13 (API %s) via ADB:\n' "$sdk"
-        printf '     adb shell "/system/bin/device_config put activity_manager max_phantom_processes 2147483647"\n'
-    else
-        printf '   - Android 14+: Settings -> Developer options -> Disable child process restrictions\n'
-        printf '   - Android 12-13 (ADB): adb shell "/system/bin/device_config put activity_manager max_phantom_processes 2147483647"\n'
-    fi
-    printf '   - Also consider setting Battery to "Unrestricted" for Termux if suspended in background.\n\n'
+    printf '6. Battery Optimization (Optional):\n'
+    printf '   - Set Battery to "Unrestricted" for Termux if Android suspends your desktop in the background.\n\n'
     return 0
 }
 
@@ -568,7 +578,7 @@ function mbf::termux_ubuntu::cli() {
     case "$sub" in
         ""|--helper|-h|--help)
             printf '  %-43s %s\n' \
-                "mbf termux_ubuntu install [--dry-run] [...]" "Install Ubuntu Desktop + VNC (xfce|lxde, Firefox)" \
+                "mbf termux_ubuntu install [--dry-run] [...]" "Install Ubuntu Desktop + VNC (xfce|lxde, Firefox ESR)" \
                 "mbf termux_ubuntu start [--dry-run]" "Start Ubuntu VNC server via start-ubuntu" \
                 "mbf termux_ubuntu stop [--dry-run]" "Stop Ubuntu VNC server via stop-ubuntu" \
                 "mbf termux_ubuntu status" "Show installation status" \
@@ -584,7 +594,7 @@ function mbf::termux_ubuntu::cli() {
             if [ "$cword" -eq 2 ]; then
                 compgen -W "install start stop status manual uninstall" -- "$cur"
             else
-                compgen -W "--dry-run --de --user --display --geometry --bind-storage --purge --yes" -- "$cur"
+                compgen -W "--dry-run --de --user --display --geometry --bind-storage --purge" -- "$cur"
             fi
             return 0
             ;;
@@ -594,7 +604,6 @@ function mbf::termux_ubuntu::cli() {
     while [ $# -gt 0 ]; do
         case "$1" in
             -n|--dry-run)   export MBF_DRYRUN=1 ;;
-            -y|--yes)       export MBF_YES=1 ;;
             --de)           shift; MBF_TERMUX_UBUNTU_DE="${1:-}" ;;
             --user)         shift; MBF_TERMUX_UBUNTU_USER="${1:-}" ;;
             --display)      shift; MBF_TERMUX_UBUNTU_DISPLAY="${1:-}" ;;
