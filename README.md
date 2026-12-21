@@ -1,4 +1,4 @@
-# mbf-plugin-termux-ubuntu
+# Ubuntu Desktop for Termux — Play Store Edition
 
 > Simple, hardened, idempotent **Ubuntu Desktop** installer plugin for **Termux on Android** (**100% Google Play Store / CH Play compatible** — no F-Droid or sideloaded APKs required), powered by **MBF (Micro Bash Framework)** (`proot-distro` + **TigerVNC** + private PulseAudio UNIX socket + **XFCE4** / **LXDE** + Tango icons + terminal + **Firefox ESR**).
 
