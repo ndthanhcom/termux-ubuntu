@@ -61,7 +61,8 @@ mbf termux_ubuntu manual
 mbf termux_ubuntu uninstall [--purge] [--dry-run]
 ```
 
-> **Uninstall behavior**:
+> **Uninstall & Stop**:
+> - If `mbf termux_ubuntu stop` doesn't stop every lingering Ubuntu/`proot` process (e.g. `proot-distro remove` reports `container 'ubuntu' is busy`), close other Ubuntu tabs and run `pkill -9 proot` (or `pkill -u "$(whoami)"` inside Ubuntu; avoid `pkill -u` on the Termux host as it shares one UID with your active shell).
 > - `mbf termux_ubuntu uninstall`: stops any running session and removes `$PREFIX/bin/start-ubuntu`, `$PREFIX/bin/stop-ubuntu`, the PulseAudio drop-in (`termux-ubuntu.pa`), and runtime socket/PID/log files, while keeping the Ubuntu rootfs and Termux packages.
 > - `mbf termux_ubuntu uninstall --purge`: also deletes the Ubuntu `proot-distro` rootfs (and all container data) after confirmation. Termux host packages (`proot-distro`, `pulseaudio`) and the plugin itself (`mbf plugin remove mbf-plugin-termux-ubuntu`) are kept unless you remove them separately.
 
