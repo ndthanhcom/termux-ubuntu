@@ -267,7 +267,6 @@ unset SESSION_MANAGER
 unset DBUS_SESSION_BUS_ADDRESS
 export PULSE_SERVER=unix:/tmp/pulse-ubuntu.sock
 export XDG_RUNTIME_DIR=/tmp
-export MOZ_DISABLE_CONTENT_SANDBOX=1
 export MOZ_FAKE_NO_SANDBOX=1
 exec dbus-launch --exit-with-session ${SESSION_CMD}
 XEOF
@@ -298,7 +297,7 @@ cat <<'DESK' > "${USER_HOME}/Desktop/firefox.desktop"
 [Desktop Entry]
 Type=Application
 Name=Firefox ESR
-Exec=env MOZ_DISABLE_CONTENT_SANDBOX=1 MOZ_FAKE_NO_SANDBOX=1 firefox-esr %u
+Exec=env MOZ_FAKE_NO_SANDBOX=1 firefox-esr %u
 Icon=firefox-esr
 Terminal=false
 Categories=Network;WebBrowser;
@@ -393,8 +392,7 @@ proot-distro login "${MBF_TERMUX_UBUNTU_DISTRO}" --user "${MBF_TERMUX_UBUNTU_USE
     export DISPLAY="\$DISP"
     export PULSE_SERVER="unix:/tmp/pulse-ubuntu.sock"
     export XDG_RUNTIME_DIR="/tmp"
-    # Required for Firefox ESR to run without tab crashes under proot (no Linux seccomp/user-ns sandbox)
-    export MOZ_DISABLE_CONTENT_SANDBOX=1
+    # Required for Firefox ESR to run cleanly under proot without showing the disabled-sandbox warning banner
     export MOZ_FAKE_NO_SANDBOX=1
     unset SESSION_MANAGER DBUS_SESSION_BUS_ADDRESS
     dbus-launch --exit-with-session ${session_cmd}

@@ -85,7 +85,7 @@ mbf termux_ubuntu uninstall [--purge] [--dry-run]
 - **No `NOPASSWD: ALL` sudoers** — prevents silent privilege escalation inside Ubuntu from browser/app processes.
 - **Opt-in shared storage** — `~/storage/shared` is not mounted unless `--bind-storage` is passed.
 - **PID-file–scoped cleanup** — `stop-ubuntu` stops only the session PID (and its direct children via `pkill -P`) recorded in `$TMPDIR/termux-ubuntu.pid` instead of broad `pkill -f`.
-- **Known Trade-off (Firefox ESR sandbox)**: Because `proot` cannot emulate Linux `seccomp`/user namespaces, Firefox ESR runs with `MOZ_DISABLE_CONTENT_SANDBOX=1` and `MOZ_FAKE_NO_SANDBOX=1`. Isolation relies on Android's Termux app sandbox, unmounted shared storage by default, and no passwordless `sudo`.
+- **Known Trade-off (Firefox ESR sandbox)**: Because `proot` cannot emulate Linux `seccomp`/user namespaces, Firefox ESR runs with `MOZ_FAKE_NO_SANDBOX=1`. Isolation relies on Android's Termux app sandbox, unmounted shared storage by default, and no passwordless `sudo`.
 
 ---
 
